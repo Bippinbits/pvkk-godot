@@ -941,4 +941,5 @@ MeshInstance3D::MeshInstance3D() {
 }
 
 MeshInstance3D::~MeshInstance3D() {
+	set_base(RID());
 }
