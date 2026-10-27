@@ -5611,6 +5611,11 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 			continue;
 		}
 
+		// Release builds skip the format validation above, so a set whose bind failed (its
+		// uniform_set_create returned an invalid RID) or that was freed after binding would
+		// be dereferenced below. Skip the dispatch instead, like the draw lists do.
+		ERR_FAIL_COND_MSG(!uniform_set_owner.owns(compute_list.state.sets[i].uniform_set), "Uniforms for set (" + itos(i) + ") were never supplied or were freed; skipping the dispatch.");
+
 		if (!compute_list.state.sets[i].bound && !found_first_set) {
 			first_set_index = i;
 			found_first_set = true;
@@ -5750,6 +5755,11 @@ void RenderingDevice::compute_list_dispatch_indirect(ComputeListID p_list, RID p
 			// Nothing expected by this pipeline.
 			continue;
 		}
+
+		// Release builds skip the format validation above, so a set whose bind failed (its
+		// uniform_set_create returned an invalid RID) or that was freed after binding would
+		// be dereferenced below. Skip the dispatch instead, like the draw lists do.
+		ERR_FAIL_COND_MSG(!uniform_set_owner.owns(compute_list.state.sets[i].uniform_set), "Uniforms for set (" + itos(i) + ") were never supplied or were freed; skipping the dispatch.");
 
 		if (!compute_list.state.sets[i].bound && !found_first_set) {
 			first_set_index = i;
