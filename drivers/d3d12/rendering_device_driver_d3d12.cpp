@@ -2697,6 +2697,7 @@ void RenderingDeviceDriverD3D12::command_buffer_execute_secondary(CommandBufferI
 	cmd_buf_info->graphics_root_signature_crc = 0;
 	cmd_buf_info->compute_pso = nullptr;
 	cmd_buf_info->compute_root_signature_crc = 0;
+	cmd_buf_info->pending_dyn_params = true;
 }
 
 /********************/
