@@ -296,9 +296,9 @@ RenderingDeviceGraph::RecordedCommand *RenderingDeviceGraph::_allocate_command(u
 	uint32_t command_data_offset = command_data.size();
 	command_data_offset = GRAPH_ALIGN(command_data_offset);
 	command_data_offsets.push_back(command_data_offset);
-	command_data.resize(command_data_offset + p_command_size);
+	command_data.resize_uninitialized(command_data_offset + p_command_size);
 	r_command_index = command_count++;
-	RecordedCommand *new_command = reinterpret_cast<RecordedCommand *>(&command_data[command_data_offset]);
+	RecordedCommand *new_command = reinterpret_cast<RecordedCommand *>(&command_data.ptr()[command_data_offset]);
 	*new_command = RecordedCommand();
 	return new_command;
 }
@@ -306,15 +306,15 @@ RenderingDeviceGraph::RecordedCommand *RenderingDeviceGraph::_allocate_command(u
 RenderingDeviceGraph::DrawListInstruction *RenderingDeviceGraph::_allocate_draw_list_instruction(uint32_t p_instruction_size) {
 	uint32_t draw_list_data_offset = draw_instruction_list.data.size();
 	draw_list_data_offset = GRAPH_ALIGN(draw_list_data_offset);
-	draw_instruction_list.data.resize(draw_list_data_offset + p_instruction_size);
-	return reinterpret_cast<DrawListInstruction *>(&draw_instruction_list.data[draw_list_data_offset]);
+	draw_instruction_list.data.resize_uninitialized(draw_list_data_offset + p_instruction_size);
+	return reinterpret_cast<DrawListInstruction *>(&draw_instruction_list.data.ptr()[draw_list_data_offset]);
 }
 
 RenderingDeviceGraph::ComputeListInstruction *RenderingDeviceGraph::_allocate_compute_list_instruction(uint32_t p_instruction_size) {
 	uint32_t compute_list_data_offset = compute_instruction_list.data.size();
 	compute_list_data_offset = GRAPH_ALIGN(compute_list_data_offset);
-	compute_instruction_list.data.resize(compute_list_data_offset + p_instruction_size);
-	return reinterpret_cast<ComputeListInstruction *>(&compute_instruction_list.data[compute_list_data_offset]);
+	compute_instruction_list.data.resize_uninitialized(compute_list_data_offset + p_instruction_size);
+	return reinterpret_cast<ComputeListInstruction *>(&compute_instruction_list.data.ptr()[compute_list_data_offset]);
 }
 
 void RenderingDeviceGraph::_check_discardable_attachment_dependency(ResourceTracker *p_resource_tracker, int32_t p_previous_command_index, int32_t p_command_index) {
