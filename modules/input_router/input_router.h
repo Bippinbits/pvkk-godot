@@ -33,11 +33,6 @@ public:
 		DEVICE_POLICY_KBM,
 	};
 
-	enum PadOwner {
-		PAD_OWNER_PLATFORM,
-		PAD_OWNER_GAME,
-	};
-
 	enum MouseInPad {
 		MOUSE_IN_PAD_DROP,
 		MOUSE_IN_PAD_POINTER,
@@ -84,10 +79,6 @@ public:
 	MouseInPad get_mouse_in_pad() const;
 	void set_trigger_wake_threshold(float p_threshold);
 	float get_trigger_wake_threshold() const;
-
-	// SDL pad driver wake (input_devices/sdl/deferred_start).
-	void wake_sdl(PadOwner p_owner = PAD_OWNER_PLATFORM);
-	bool is_sdl_awake() const;
 
 	// Pad identity and prompts.
 	PadFamily get_pad_family(int p_pad = -1) const; // [any]
@@ -199,7 +190,6 @@ private:
 
 VARIANT_ENUM_CAST(InputRouter::Device);
 VARIANT_ENUM_CAST(InputRouter::DevicePolicy);
-VARIANT_ENUM_CAST(InputRouter::PadOwner);
 VARIANT_ENUM_CAST(InputRouter::MouseInPad);
 VARIANT_ENUM_CAST(InputRouter::TouchMode);
 VARIANT_ENUM_CAST(InputRouter::PadFamily);

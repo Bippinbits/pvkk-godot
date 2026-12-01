@@ -43,9 +43,6 @@ void InputRouter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_trigger_wake_threshold", "threshold"), &InputRouter::set_trigger_wake_threshold);
 	ClassDB::bind_method(D_METHOD("get_trigger_wake_threshold"), &InputRouter::get_trigger_wake_threshold);
 
-	ClassDB::bind_method(D_METHOD("wake_sdl", "owner"), &InputRouter::wake_sdl, DEFVAL(PAD_OWNER_PLATFORM));
-	ClassDB::bind_method(D_METHOD("is_sdl_awake"), &InputRouter::is_sdl_awake);
-
 	ClassDB::bind_method(D_METHOD("get_pad_family", "pad"), &InputRouter::get_pad_family, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_pad_name", "pad"), &InputRouter::get_pad_name, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_pad_info", "pad"), &InputRouter::_get_pad_info, DEFVAL(-1));
@@ -125,9 +122,6 @@ void InputRouter::_bind_methods() {
 	BIND_ENUM_CONSTANT(DEVICE_POLICY_AUTO);
 	BIND_ENUM_CONSTANT(DEVICE_POLICY_PAD);
 	BIND_ENUM_CONSTANT(DEVICE_POLICY_KBM);
-
-	BIND_ENUM_CONSTANT(PAD_OWNER_PLATFORM);
-	BIND_ENUM_CONSTANT(PAD_OWNER_GAME);
 
 	BIND_ENUM_CONSTANT(MOUSE_IN_PAD_DROP);
 	BIND_ENUM_CONSTANT(MOUSE_IN_PAD_POINTER);

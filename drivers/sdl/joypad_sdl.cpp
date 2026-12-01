@@ -32,8 +32,6 @@
 
 #ifdef SDL_ENABLED
 
-#include "core/config/engine.h"
-#include "core/config/project_settings.h"
 #include "core/input/default_controller_mappings.h"
 #include "core/os/os.h"
 #include "core/os/time.h"
@@ -65,13 +63,11 @@ JoypadSDL::JoypadSDL() {
 }
 
 JoypadSDL::~JoypadSDL() {
-	if (active) {
-		// Process any remaining input events
-		process_events();
-		for (int i = 0; i < Input::JOYPADS_MAX; i++) {
-			if (joypads[i].attached) {
-				close_joypad(i);
-			}
+	// Process any remaining input events
+	process_events();
+	for (int i = 0; i < Input::JOYPADS_MAX; i++) {
+		if (joypads[i].attached) {
+			close_joypad(i);
 		}
 	}
 	SDL_Quit();
@@ -82,34 +78,9 @@ JoypadSDL *JoypadSDL::get_singleton() {
 	return singleton;
 }
 
-// SDL reads the process env once, at its first call. A platform layer that configures SDL through
-// the env (Steam Input: virtual pad allowed, physical pad ignored) must join the process first, so
-// with input_devices/sdl/deferred_start SDL sleeps until wake(). The editor never defers.
+// SDL reads the process env once, here. A Steam launch puts Steam Input's settings (use its virtual
+// pad, ignore the physical one) in the env before the process starts, so early init picks them up.
 Error JoypadSDL::initialize() {
-	GLOBAL_DEF("input_devices/sdl/deferred_start", false);
-	if (!Engine::get_singleton()->is_editor_hint() && bool(GLOBAL_GET("input_devices/sdl/deferred_start"))) {
-		print_verbose("SDL: Deferred until wake().");
-		return OK;
-	}
-	return wake();
-}
-
-// Runs once; later calls return OK. A failed SDL_Init leaves the driver inactive.
-// p_game_owns_pads: override, at top priority, what a platform layer wrote into the env (Steam
-// Input: ignore lists covering every physical pad, its virtual pad allowed), so SDL opens the
-// physical pads itself.
-Error JoypadSDL::wake(bool p_game_owns_pads) {
-	if (awake) {
-		return OK;
-	}
-	awake = true;
-	if (p_game_owns_pads) {
-		SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
-		SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "", SDL_HINT_OVERRIDE);
-		SDL_SetHintWithPriority(SDL_HINT_HIDAPI_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
-		SDL_SetHintWithPriority("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "0", SDL_HINT_OVERRIDE);
-	}
-	print_line(vformat("SDL: Waking, pads owned by the %s.", p_game_owns_pads ? "game" : "platform"));
 	SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
 	SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
 	if (OS::get_singleton()->is_stdout_verbose()) {
@@ -117,7 +88,6 @@ Error JoypadSDL::wake(bool p_game_owns_pads) {
 		SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_DEBUG);
 	}
 	ERR_FAIL_COND_V_MSG(!SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD), FAILED, SDL_GetError());
-	active = true;
 
 	// Add Godot's mapping database from memory
 	int i = 0;
@@ -136,10 +106,6 @@ Error JoypadSDL::wake(bool p_game_owns_pads) {
 }
 
 void JoypadSDL::process_events() {
-	if (!active) {
-		return;
-	}
-
 	// Update rumble first for it to be applied when we handle SDL events
 	for (int i = 0; i < Input::JOYPADS_MAX; i++) {
 		Joypad &joy = joypads[i];

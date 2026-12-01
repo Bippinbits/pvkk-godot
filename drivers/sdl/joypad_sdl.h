@@ -45,14 +45,9 @@ public:
 	static JoypadSDL *get_singleton();
 
 	Error initialize();
-	Error wake(bool p_game_owns_pads = false);
-	bool is_awake() const { return awake; }
 	void process_events();
 
 private:
-	bool awake = false;
-	bool active = false;
-
 	class Joypad : public Input::JoypadFeatures {
 	public:
 		bool attached = false;

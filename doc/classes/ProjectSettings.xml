@@ -1709,9 +1709,6 @@
 		<member name="input_devices/router/glyph_map" type="String" setter="" getter="" default="&quot;&quot;">
 			Path of a [GlyphFontMap] resource: prompt glyph fonts and their input tables. [method InputRouter.get_glyph_map] loads it on first use; the InputRouter inspector, [method InputRouter.get_input_glyph] and the route and trace dumps draw from it.
 		</member>
-		<member name="input_devices/sdl/deferred_start" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], the SDL pad driver sleeps until [method InputRouter.wake_sdl], so a platform layer such as Steam can join the process first. SDL reads the process environment once, when it wakes. No pad reaches the game until that call. Never deferred inside the editor.
-		</member>
 		<member name="input_devices/sensors/enable_accelerometer" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the accelerometer sensor is enabled and [method Input.get_accelerometer] returns valid data.
 		</member>
