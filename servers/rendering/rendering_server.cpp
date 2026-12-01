@@ -2047,7 +2047,7 @@ RID RenderingServer::_mesh_create_from_surfaces(const TypedArray<Dictionary> &p_
 	for (int i = 0; i < p_surfaces.size(); i++) {
 		surfaces.push_back(_dict_to_surf(p_surfaces[i]));
 	}
-	return mesh_create_from_surfaces(surfaces);
+	return mesh_create_from_surfaces(surfaces, p_blend_shape_count);
 }
 void RenderingServer::_mesh_add_surface(RID p_mesh, const Dictionary &p_surface) {
 	mesh_add_surface(p_mesh, _dict_to_surf(p_surface));
