@@ -32,7 +32,10 @@
 
 #ifdef SDL_ENABLED
 
+#include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/input/default_controller_mappings.h"
+#include "core/os/os.h"
 #include "core/os/time.h"
 #include "core/variant/dictionary.h"
 
@@ -52,16 +55,23 @@ JoypadSDL *JoypadSDL::singleton = nullptr;
 		continue;                                 \
 	}
 
+// With --verbose, SDL's own log (HIDAPI device add/remove, open failures) goes to the Godot log.
+static void SDLCALL _sdl_log_output(void *p_userdata, int p_category, SDL_LogPriority p_priority, const char *p_message) {
+	print_line(vformat("SDL log: %s", String::utf8(p_message)));
+}
+
 JoypadSDL::JoypadSDL() {
 	singleton = this;
 }
 
 JoypadSDL::~JoypadSDL() {
-	// Process any remaining input events
-	process_events();
-	for (int i = 0; i < Input::JOYPADS_MAX; i++) {
-		if (joypads[i].attached) {
-			close_joypad(i);
+	if (active) {
+		// Process any remaining input events
+		process_events();
+		for (int i = 0; i < Input::JOYPADS_MAX; i++) {
+			if (joypads[i].attached) {
+				close_joypad(i);
+			}
 		}
 	}
 	SDL_Quit();
@@ -72,10 +82,32 @@ JoypadSDL *JoypadSDL::get_singleton() {
 	return singleton;
 }
 
+// SDL reads the process env once, at its first call. A platform layer that configures SDL through
+// the env (Steam Input: virtual pad allowed, physical pad ignored) must join the process first, so
+// with input_devices/sdl/deferred_start SDL sleeps until wake(). The editor never defers.
 Error JoypadSDL::initialize() {
+	GLOBAL_DEF("input_devices/sdl/deferred_start", false);
+	if (!Engine::get_singleton()->is_editor_hint() && bool(GLOBAL_GET("input_devices/sdl/deferred_start"))) {
+		print_verbose("SDL: Deferred until wake().");
+		return OK;
+	}
+	return wake();
+}
+
+// Runs once; later calls return OK. A failed SDL_Init leaves the driver inactive.
+Error JoypadSDL::wake() {
+	if (awake) {
+		return OK;
+	}
+	awake = true;
 	SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
 	SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+	if (OS::get_singleton()->is_stdout_verbose()) {
+		SDL_SetLogOutputFunction(_sdl_log_output, nullptr);
+		SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_DEBUG);
+	}
 	ERR_FAIL_COND_V_MSG(!SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD), FAILED, SDL_GetError());
+	active = true;
 
 	// Add Godot's mapping database from memory
 	int i = 0;
@@ -94,6 +126,10 @@ Error JoypadSDL::initialize() {
 }
 
 void JoypadSDL::process_events() {
+	if (!active) {
+		return;
+	}
+
 	// Update rumble first for it to be applied when we handle SDL events
 	for (int i = 0; i < Input::JOYPADS_MAX; i++) {
 		Joypad &joy = joypads[i];
@@ -147,16 +183,12 @@ void JoypadSDL::process_events() {
 
 					device_name = SDL_GetGamepadName(gamepad);
 					joy = SDL_GetGamepadJoystick(gamepad);
-
-					print_verbose(vformat("SDL: Gamepad %s connected", SDL_GetGamepadName(gamepad)));
 				} else {
 					joy = SDL_OpenJoystick(sdl_event.jdevice.which);
 					ERR_CONTINUE_MSG(!joy,
 							vformat("Error opening joystick at index %d: %s", sdl_event.jdevice.which, SDL_GetError()));
 
 					device_name = SDL_GetJoystickName(joy);
-
-					print_verbose(vformat("SDL: Joystick %s connected", SDL_GetJoystickName(joy)));
 				}
 
 				const int MAX_GUID_SIZE = 64;
@@ -198,6 +230,11 @@ void JoypadSDL::process_events() {
 					joypad_info["xinput_index"] = itos(player_index);
 				}
 
+				// Always logged: a pad that never shows up here never reached Godot.
+				print_line(vformat("SDL: Joypad %d connected: %s %s, vid %04x pid %04x, guid %s%s", joy_id,
+						gamepad ? "gamepad" : "joystick", device_name, SDL_GetJoystickVendor(joy), SDL_GetJoystickProduct(joy),
+						joypads[joy_id].guid, steam_handle != 0 ? ", Steam Input" : ""));
+
 				Input::get_singleton()->joy_connection_changed(
 						joy_id,
 						true,
@@ -213,6 +250,7 @@ void JoypadSDL::process_events() {
 
 			switch (sdl_event.type) {
 				case SDL_EVENT_JOYSTICK_REMOVED:
+					print_line(vformat("SDL: Joypad %d disconnected", joy_id));
 					Input::get_singleton()->joy_connection_changed(joy_id, false, "");
 					close_joypad(joy_id);
 					break;

@@ -14,6 +14,10 @@
 #include "core/templates/pair.h"
 #include "core/templates/safe_refcount.h"
 
+#ifdef SDL_ENABLED
+#include "drivers/sdl/joypad_sdl.h"
+#endif
+
 #include <atomic>
 
 #include "bit_pack.h" // Last: its macros (ALIGN, PACK, FFS...) stay out of other headers.
@@ -3127,6 +3131,30 @@ void InputRouter::set_trigger_wake_threshold(float p_threshold) {
 float InputRouter::get_trigger_wake_threshold() const {
 	MAIN_OR_RETURN(0.5f);
 	return s->trigger_wake_threshold;
+}
+
+// --- SDL pad driver wake ---
+
+// Wakes the SDL pad driver if input_devices/sdl/deferred_start put it to sleep. Pad ownership
+// follows wake order: a platform layer up before this call (Steam Input) configures SDL, one after
+// it does not. No-op once awake, and without SDL.
+void InputRouter::wake_sdl() {
+	ERR_FAIL_COND_MSG(!Thread::is_main_thread(), "InputRouter: main thread only.");
+#ifdef SDL_ENABLED
+	if (JoypadSDL *sdl = JoypadSDL::get_singleton()) {
+		sdl->wake();
+	}
+#endif
+}
+
+// True without SDL: no driver sleeps.
+bool InputRouter::is_sdl_awake() const {
+#ifdef SDL_ENABLED
+	const JoypadSDL *sdl = JoypadSDL::get_singleton();
+	return sdl == nullptr || sdl->is_awake();
+#else
+	return true;
+#endif
 }
 
 // --- Pad identity ---

@@ -293,6 +293,12 @@
 				Returns [code]true[/code] if [param button] is held on [param pad] this frame, or on the active pad for [code]-1[/code]. Pad state is captured whichever device owns the frame and whatever the button is bound to. Thread-safe.
 			</description>
 		</method>
+		<method name="is_sdl_awake" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] once [method wake_sdl] has woken the SDL pad driver. Always [code]true[/code] without [member ProjectSettings.input_devices/sdl/deferred_start] and on platforms without SDL.
+			</description>
+		</method>
 		<method name="is_switch_frame" qualifiers="const">
 			<return type="bool" />
 			<description>
@@ -456,6 +462,13 @@
 			<param index="0" name="handle" type="int" />
 			<description>
 				Detaches every binding [method load_map] placed under [param handle].
+			</description>
+		</method>
+		<method name="wake_sdl">
+			<return type="void" />
+			<description>
+				Wakes the SDL pad driver that [member ProjectSettings.input_devices/sdl/deferred_start] put to sleep. Pads connected at that moment report as connected. Does nothing once awake, or on platforms without SDL. Until this call no pad reaches the game.
+				SDL reads the process environment once, when it wakes. A platform layer that configures SDL through the environment (Steam Input: use Steam's virtual pad, ignore the physical one) must be initialized before this call. Initialized after it, SDL keeps the physical pad, and a replugged pad that Steam claims never reaches the game.
 			</description>
 		</method>
 		<method name="was_pad_button_pressed" qualifiers="const">

@@ -80,6 +80,10 @@ public:
 	void set_trigger_wake_threshold(float p_threshold);
 	float get_trigger_wake_threshold() const;
 
+	// SDL pad driver wake (input_devices/sdl/deferred_start).
+	void wake_sdl();
+	bool is_sdl_awake() const;
+
 	// Pad identity and prompts.
 	PadFamily get_pad_family(int p_pad = -1) const; // [any]
 	String get_pad_name(int p_pad = -1) const;

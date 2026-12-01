@@ -43,6 +43,9 @@ void InputRouter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_trigger_wake_threshold", "threshold"), &InputRouter::set_trigger_wake_threshold);
 	ClassDB::bind_method(D_METHOD("get_trigger_wake_threshold"), &InputRouter::get_trigger_wake_threshold);
 
+	ClassDB::bind_method(D_METHOD("wake_sdl"), &InputRouter::wake_sdl);
+	ClassDB::bind_method(D_METHOD("is_sdl_awake"), &InputRouter::is_sdl_awake);
+
 	ClassDB::bind_method(D_METHOD("get_pad_family", "pad"), &InputRouter::get_pad_family, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_pad_name", "pad"), &InputRouter::get_pad_name, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_pad_info", "pad"), &InputRouter::_get_pad_info, DEFVAL(-1));
