@@ -466,9 +466,10 @@
 		</method>
 		<method name="wake_sdl">
 			<return type="void" />
+			<param index="0" name="owner" type="int" enum="InputRouter.PadOwner" default="0" />
 			<description>
-				Wakes the SDL pad driver that [member ProjectSettings.input_devices/sdl/deferred_start] put to sleep. Pads connected at that moment report as connected. Does nothing once awake, or on platforms without SDL. Until this call no pad reaches the game.
-				SDL reads the process environment once, when it wakes. A platform layer that configures SDL through the environment (Steam Input: use Steam's virtual pad, ignore the physical one) must be initialized before this call. Initialized after it, SDL keeps the physical pad, and a replugged pad that Steam claims never reaches the game.
+				Wakes the SDL pad driver that [member ProjectSettings.input_devices/sdl/deferred_start] put to sleep. Pads connected at that moment report as connected. The first call decides [param owner]; later calls, and calls on platforms without SDL, do nothing. Until this call no pad reaches the game.
+				SDL reads the process environment once, when it wakes. With [constant PAD_OWNER_PLATFORM], a platform layer that configures SDL through the environment (Steam Input: use Steam's virtual pad, ignore the physical one) must be initialized before this call. With [constant PAD_OWNER_GAME], SDL disregards that configuration and opens the physical pads itself.
 			</description>
 		</method>
 		<method name="was_pad_button_pressed" qualifiers="const">
@@ -556,6 +557,12 @@
 		</constant>
 		<constant name="DEVICE_POLICY_KBM" value="2" enum="DevicePolicy">
 			Only keyboard and mouse may own the frame. Pads never wake.
+		</constant>
+		<constant name="PAD_OWNER_PLATFORM" value="0" enum="PadOwner">
+			[method wake_sdl] lets the platform layer own the pads: SDL follows what it wrote into the process environment. Under Steam Input that means Steam's virtual pad, with the physical pads ignored. Steam delivers its virtual pad only to a game it launched.
+		</constant>
+		<constant name="PAD_OWNER_GAME" value="1" enum="PadOwner">
+			[method wake_sdl] lets the game own the pads: SDL overrides the platform layer's ignore lists and virtual pad settings and opens the physical pads itself.
 		</constant>
 		<constant name="MOUSE_IN_PAD_DROP" value="0" enum="MouseInPad">
 			Mouse motion in pad frames is dropped.

@@ -3135,14 +3135,15 @@ float InputRouter::get_trigger_wake_threshold() const {
 
 // --- SDL pad driver wake ---
 
-// Wakes the SDL pad driver if input_devices/sdl/deferred_start put it to sleep. Pad ownership
-// follows wake order: a platform layer up before this call (Steam Input) configures SDL, one after
-// it does not. No-op once awake, and without SDL.
-void InputRouter::wake_sdl() {
+// Wakes the SDL pad driver if input_devices/sdl/deferred_start put it to sleep. PLATFORM: SDL
+// follows what a platform layer up before this call wrote into the env (Steam Input: its virtual
+// pad, physical pads ignored). GAME: SDL takes the physical pads and disregards it. The first wake
+// decides; no-op once awake, and without SDL.
+void InputRouter::wake_sdl(PadOwner p_owner) {
 	ERR_FAIL_COND_MSG(!Thread::is_main_thread(), "InputRouter: main thread only.");
 #ifdef SDL_ENABLED
 	if (JoypadSDL *sdl = JoypadSDL::get_singleton()) {
-		sdl->wake();
+		sdl->wake(p_owner == PAD_OWNER_GAME);
 	}
 #endif
 }

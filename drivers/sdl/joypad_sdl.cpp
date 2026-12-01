@@ -95,11 +95,21 @@ Error JoypadSDL::initialize() {
 }
 
 // Runs once; later calls return OK. A failed SDL_Init leaves the driver inactive.
-Error JoypadSDL::wake() {
+// p_game_owns_pads: override, at top priority, what a platform layer wrote into the env (Steam
+// Input: ignore lists covering every physical pad, its virtual pad allowed), so SDL opens the
+// physical pads itself.
+Error JoypadSDL::wake(bool p_game_owns_pads) {
 	if (awake) {
 		return OK;
 	}
 	awake = true;
+	if (p_game_owns_pads) {
+		SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+		SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "", SDL_HINT_OVERRIDE);
+		SDL_SetHintWithPriority(SDL_HINT_HIDAPI_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+		SDL_SetHintWithPriority("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "0", SDL_HINT_OVERRIDE);
+	}
+	print_line(vformat("SDL: Waking, pads owned by the %s.", p_game_owns_pads ? "game" : "platform"));
 	SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
 	SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
 	if (OS::get_singleton()->is_stdout_verbose()) {

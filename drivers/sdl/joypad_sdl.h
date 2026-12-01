@@ -45,7 +45,7 @@ public:
 	static JoypadSDL *get_singleton();
 
 	Error initialize();
-	Error wake();
+	Error wake(bool p_game_owns_pads = false);
 	bool is_awake() const { return awake; }
 	void process_events();
 
