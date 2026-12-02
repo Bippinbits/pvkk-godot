@@ -76,6 +76,12 @@ class AudioDriverWASAPI : public AudioDriver {
 	float real_latency = 0.0;
 	bool using_audio_client_3 = false;
 
+	bool timing_stats = false;
+	bool legacy_polling = false;
+	bool render_event_failed = false;
+	bool render_event_active = false;
+	HANDLE render_event = nullptr;
+
 	SafeFlag exit_thread;
 
 	static _FORCE_INLINE_ void write_sample(WORD format_tag, int bits_per_sample, BYTE *buffer, int i, int32_t sample);
