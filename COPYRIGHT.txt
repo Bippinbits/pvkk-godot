@@ -240,6 +240,11 @@ Comment: Clipper2
 Copyright: 2010-2025, Angus Johnson
 License: BSL-1.0
 
+Files: thirdparty/cortao/*
+Comment: CORTAO
+Copyright: 2026, Daniel Isheden
+License: Expat
+
 Files: thirdparty/cvtt/*
 Comment: Convection Texture Tools Stand-Alone Kernels
 Copyright: 2018, Eric Lasota

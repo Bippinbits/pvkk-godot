@@ -3819,6 +3819,16 @@ void RenderingServer::init() {
 
 	GLOBAL_DEF_RST("rendering/driver/depth_prepass/enable", true);
 	GLOBAL_DEF_RST("rendering/driver/depth_prepass/disable_for_vendors", "PowerVR,Mali,Adreno,Apple");
+	GLOBAL_DEF("rendering/driver/ssao/use_cortao", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/ssao/cortao_screen_radius", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.2);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/driver/ssao/cortao_quality", PROPERTY_HINT_ENUM, "Follow SSAO Quality:-1,4 Samples:0,8 Samples:1,12 Samples:2,16 Samples:3,24 Samples:4"), -1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/driver/ssao/cortao_temporal_frames", PROPERTY_HINT_RANGE, "1,64"), 16);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/ssao/cortao_remap_scale", PROPERTY_HINT_RANGE, "0.0,4.0,0.001"), 0.28);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/ssao/cortao_remap_exponent", PROPERTY_HINT_RANGE, "0.3,4.0,0.001"), 1.38);
+	GLOBAL_DEF("rendering/driver/ssao/cortao_depth_normals", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/ssao/cortao_remap_exponent_radius_slope", PROPERTY_HINT_RANGE, "-2.0,2.0,0.001"), 0.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/ssao/cortao_remap_horizon_falloff", PROPERTY_HINT_RANGE, "0.0,2.0,0.001"), 1.3);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/ssao/cortao_remap_exponent_horizon_slope", PROPERTY_HINT_RANGE, "-4.0,4.0,0.001"), 1.2);
 
 	GLOBAL_DEF_RST("rendering/textures/default_filters/use_nearest_mipmap_filter", false);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/textures/default_filters/anisotropic_filtering_level", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Faster),4× (Fast),8× (Average),16× (Slow)")), 2);

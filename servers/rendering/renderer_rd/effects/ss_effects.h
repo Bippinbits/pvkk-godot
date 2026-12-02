@@ -31,6 +31,10 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
+#include "servers/rendering/renderer_rd/shaders/effects/cortao_filter.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/cortao_main.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/cortao_prepass.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/cortao_temporal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_downsample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_filter.glsl.gen.h"
@@ -53,6 +57,7 @@
 #define RB_SCOPE_SSIL SNAME("rb_ssil")
 #define RB_SCOPE_SSAO SNAME("rb_ssao")
 #define RB_SCOPE_SSR SNAME("rb_ssr")
+#define RB_SCOPE_CORTAO SNAME("rb_cortao")
 
 #define RB_LINEAR_DEPTH SNAME("linear_depth")
 #define RB_FINAL SNAME("final")
@@ -67,6 +72,12 @@
 #define RB_HIZ SNAME("hiz")
 #define RB_SSR SNAME("ssr")
 #define RB_MIP_LEVEL SNAME("mip_level")
+#define RB_PACKED_DATA SNAME("packed_data")
+#define RB_UNFILTERED SNAME("unfiltered")
+#define RB_FILTERED SNAME("filtered")
+#define RB_HISTORY SNAME("history")
+#define RB_PACKED_DATA_SHARED SNAME("packed_data_shared")
+#define RB_HISTORY_SHARED SNAME("history_shared")
 
 class RenderSceneBuffersRD;
 
@@ -125,6 +136,20 @@ public:
 		int buffer_height;
 		int half_buffer_width;
 		int half_buffer_height;
+
+		struct CORTAOHistory {
+			uint32_t index = 0;
+			uint64_t last_frame = 0;
+			bool valid = false;
+			bool use_history = false;
+			Projection prev_projection[2];
+			Transform3D prev_transform;
+			Projection current_projection[2];
+			Transform3D current_transform;
+		};
+
+		// One history per camera rendering into these buffers (a viewport sharing them renders into slot 1).
+		CORTAOHistory cortao_history[2];
 	};
 
 	struct SSAOSettings {
@@ -136,10 +161,13 @@ public:
 		float sharpness = 0.98;
 
 		Size2i full_screen_size;
+		Transform3D camera_transform;
+		uint32_t history_slot = 0;
 	};
 
 	void ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings);
 	void generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings);
+	bool ssao_uses_cortao(const Projection &p_projection) const;
 
 	/* Screen Space Reflection */
 	void ssr_set_half_size(bool p_half_size);
@@ -416,6 +444,98 @@ private:
 	} ssao;
 
 	void gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_slices, const SSAOSettings &p_settings, bool p_adaptive_base_pass, RID p_gather_uniform_set, RID p_importance_map_uniform_set);
+	void ssao_allocate_assao_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, const SSAORenderBuffers &p_ssao_buffers);
+
+	/* CORTAO */
+
+	enum {
+		CORTAO_SAMPLE_COUNT_VARIANTS = 5,
+		CORTAO_FILTER_VARIANTS = 2,
+		CORTAO_MAX_MIPMAPS = 8,
+	};
+
+	struct CORTAOPrepassPushConstant {
+		uint32_t packed_resolution;
+		float depth_scale;
+		float depth_offset;
+		uint32_t random_seed;
+
+		uint32_t mip_count;
+		uint32_t use_depth_normals;
+		uint32_t pad[2];
+
+		float unproject_params[4];
+	};
+
+	struct CORTAOMainPushConstant {
+		uint32_t packed_resolution;
+		uint32_t random_seed;
+		float normal_bias;
+		float radius;
+
+		float unproject_params[4];
+
+		float projection_params[4];
+
+		float max_apparent_circle_radius_coefficient;
+		float mip_bias;
+		float inverse_max_slope_compensation;
+		float backface_threshold;
+
+		float backface_boost;
+		uint32_t temporal_index;
+		uint32_t pad[2];
+	};
+
+	struct CORTAOFilterPushConstant {
+		uint32_t packed_resolution;
+		float depth_sensitivity;
+		float normal_sensitivity;
+		uint32_t pad;
+	};
+
+	struct CORTAOTemporalPushConstant {
+		uint32_t packed_resolution;
+		float max_frames;
+		float intensity;
+		float power;
+
+		float unproject_params[4];
+
+		float prev_projection_params[4];
+
+		float reproject[16];
+
+		float fade_out_mul;
+		float fade_out_add;
+		float pad;
+		float remap_exponent;
+	};
+
+	struct CORTAO {
+		CortaoPrepassShaderRD prepass_shader;
+		RID prepass_shader_version;
+		PipelineDeferredRD prepass_pipeline;
+
+		CortaoMainShaderRD main_shader;
+		RID main_shader_version;
+		PipelineDeferredRD main_pipelines[CORTAO_SAMPLE_COUNT_VARIANTS];
+
+		CortaoFilterShaderRD filter_shader;
+		RID filter_shader_version;
+		PipelineDeferredRD filter_pipelines[CORTAO_FILTER_VARIANTS];
+
+		CortaoTemporalShaderRD temporal_shader;
+		RID temporal_shader_version;
+		PipelineDeferredRD temporal_pipeline;
+
+		RID occluder_lookup_table;
+		RID nearest_border_int_sampler;
+		RID nearest_border_float_sampler;
+		RID nearest_clamp_sampler;
+	} cortao;
+
+	void generate_cortao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings);
 
 	/* Screen Space Reflection */
 

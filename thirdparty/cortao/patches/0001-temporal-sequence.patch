@@ -1,0 +1,27 @@
+diff --git a/thirdparty/cortao/CORTAOMainPass.h b/thirdparty/cortao/CORTAOMainPass.h
+index 9aedeb87b8..afa66b4286 100644
+--- a/thirdparty/cortao/CORTAOMainPass.h
++++ b/thirdparty/cortao/CORTAOMainPass.h
+@@ -118,7 +118,7 @@ struct CORTAOMainPassParameters {
+ 	cortao_float backfaceThreshold;
+ 	
+ 	cortao_float backfaceBoost;
+-	cortao_uint _padding0;
++	cortao_uint temporalIndex;
+ 	cortao_uint _padding1;
+ 	cortao_uint _padding2;
+ };
+@@ -385,9 +385,10 @@ void cortao_mainPass(cortao_uint2 pixelCoords, CORTAOMainPassParameters params)
+ 	//Setup a set of random variables used during the setup code
+ 	cortao_uint2 random = cortao_hash(cortao_seed(pixelCoords) + cortao_unpack16(params.randomSeed));
+ 	
+-	cortao_float randomSampleRotation = cortao_float(random.x) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu));
+-	cortao_float offsetDither = cortao_float(random.y) * (1.0 / cortao_float(0xFFFFFFFFu));
+-	cortao_half randomTangentRotation = cortao_half(cortao_float(random.x ^ random.y ^ params.randomSeed) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu)));
++	cortao_float temporalIndex = cortao_float(params.temporalIndex);
++	cortao_float randomSampleRotation = cortao_float(random.x) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu)) + temporalIndex * CORTAO_GOLDEN_ANGLE;
++	cortao_float offsetDither = fract(cortao_float(random.y) * (1.0 / cortao_float(0xFFFFFFFFu)) + temporalIndex * 0.61803398874989484820);
++	cortao_half randomTangentRotation = cortao_half(cortao_float(random.x ^ random.y ^ params.randomSeed) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu)) + temporalIndex * (CORTAO_PI2 * 0.75487766624669276005));
+ 	cortao_float2 sampleRotation = cortao_float2(sin(randomSampleRotation), cos(randomSampleRotation));
+ 
+ 	

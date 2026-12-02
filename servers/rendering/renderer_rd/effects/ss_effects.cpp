@@ -35,10 +35,92 @@
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
 
 SSEffects *SSEffects::singleton = nullptr;
+
+static constexpr int CORTAO_LUT_DIRECTION_RESOLUTION = 24;
+static constexpr int CORTAO_LUT_RADIUS_RESOLUTION = 16;
+static constexpr int CORTAO_LUT_RAY_COUNT = 16;
+static constexpr uint32_t CORTAO_SAMPLE_COUNTS[] = { 4, 8, 12, 16, 24 };
+
+static Vector<uint8_t> cortao_generate_occluder_lookup_table() {
+	const int direction_resolution = CORTAO_LUT_DIRECTION_RESOLUTION;
+	const int radius_resolution = CORTAO_LUT_RADIUS_RESOLUTION;
+	const int ray_count = CORTAO_LUT_RAY_COUNT;
+	const double max_occluder_radius = Math::sqrt(2.0);
+	const double golden_angle = Math::PI * (3.0 - Math::sqrt(5.0));
+
+	double ray_directions[CORTAO_LUT_RAY_COUNT][3];
+	for (int i = 0; i < ray_count; i++) {
+		double angle = i * golden_angle;
+		double radius = Math::sqrt((i + 0.5) / ray_count);
+		double x = Math::cos(angle) * radius;
+		double y = Math::sin(angle) * radius;
+		ray_directions[i][0] = x;
+		ray_directions[i][1] = y;
+		ray_directions[i][2] = Math::sqrt(1.0 - x * x - y * y);
+	}
+
+	LocalVector<uint16_t> output;
+	output.resize(direction_resolution * direction_resolution * radius_resolution);
+
+	for (int z = 0; z < radius_resolution; z++) {
+		double occluder_radius = max_occluder_radius * (z + 0.5) / radius_resolution;
+		double occluder_cos_angle = 1.0 - occluder_radius * occluder_radius * 0.5;
+
+		int closest_x[CORTAO_LUT_RAY_COUNT];
+		int closest_y[CORTAO_LUT_RAY_COUNT];
+		double closest_cos_angle[CORTAO_LUT_RAY_COUNT];
+		for (int i = 0; i < ray_count; i++) {
+			closest_x[i] = 0;
+			closest_y[i] = 0;
+			closest_cos_angle[i] = -1.0;
+		}
+
+		uint32_t offset = z * direction_resolution * direction_resolution;
+		for (int y = 0; y < direction_resolution; y++) {
+			for (int x = 0; x < direction_resolution; x++) {
+				double ex = (x + 0.5) / direction_resolution * 2.0 - 1.0;
+				double ey = (y + 0.5) / direction_resolution * 2.0 - 1.0;
+				double ez = MAX(1.0 - ex * ex - ey * ey, 0.0);
+				double mul = 2.0 * Math::sqrt(ez);
+				double direction[3] = { ex * mul, ey * mul, ez * 2.0 - 1.0 };
+
+				uint16_t ray_bits = 0;
+				if (direction[2] != -1.0) {
+					for (int i = 0; i < ray_count; i++) {
+						double cos_angle = direction[0] * ray_directions[i][0] + direction[1] * ray_directions[i][1] + direction[2] * ray_directions[i][2];
+						if (cos_angle > closest_cos_angle[i]) {
+							closest_x[i] = x;
+							closest_y[i] = y;
+							closest_cos_angle[i] = cos_angle;
+						}
+						if (cos_angle > occluder_cos_angle) {
+							ray_bits |= uint16_t(1u << i);
+						}
+					}
+				}
+				output[offset + y * direction_resolution + x] = ray_bits;
+			}
+		}
+
+		for (int i = 0; i < ray_count; i++) {
+			output[offset + closest_y[i] * direction_resolution + closest_x[i]] |= uint16_t(1u << i);
+		}
+	}
+
+	Vector<uint8_t> data;
+	data.resize(output.size() * sizeof(uint16_t));
+	uint8_t *w = data.ptrw();
+	for (uint32_t i = 0; i < output.size(); i++) {
+		w[i * 2 + 0] = output[i] & 0xFF;
+		w[i * 2 + 1] = output[i] >> 8;
+	}
+	return data;
+}
 
 static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array) {
 	for (int i = 0; i < 4; i++) {
@@ -277,6 +359,79 @@ SSEffects::SSEffects() {
 		ss_effects.mirror_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
+	{
+		{
+			Vector<String> prepass_modes;
+			prepass_modes.push_back("\n");
+			cortao.prepass_shader.initialize(prepass_modes);
+			cortao.prepass_shader_version = cortao.prepass_shader.version_create();
+			cortao.prepass_pipeline.create_compute_pipeline(cortao.prepass_shader.version_get_shader(cortao.prepass_shader_version, 0));
+		}
+
+		{
+			Vector<String> main_modes;
+			for (int i = 0; i < CORTAO_SAMPLE_COUNT_VARIANTS; i++) {
+				main_modes.push_back("\n#define CORTAO_SAMPLE_COUNT " + itos(CORTAO_SAMPLE_COUNTS[i]) + "\n");
+			}
+			cortao.main_shader.initialize(main_modes);
+			cortao.main_shader_version = cortao.main_shader.version_create();
+			for (int i = 0; i < CORTAO_SAMPLE_COUNT_VARIANTS; i++) {
+				cortao.main_pipelines[i].create_compute_pipeline(cortao.main_shader.version_get_shader(cortao.main_shader_version, i));
+			}
+		}
+
+		{
+			Vector<String> filter_modes;
+			filter_modes.push_back("\n");
+			filter_modes.push_back("\n#define CORTAO_LARGE_FILTER 1\n");
+			cortao.filter_shader.initialize(filter_modes);
+			cortao.filter_shader_version = cortao.filter_shader.version_create();
+			for (int i = 0; i < CORTAO_FILTER_VARIANTS; i++) {
+				cortao.filter_pipelines[i].create_compute_pipeline(cortao.filter_shader.version_get_shader(cortao.filter_shader_version, i));
+			}
+		}
+
+		{
+			Vector<String> temporal_modes;
+			temporal_modes.push_back("\n");
+			cortao.temporal_shader.initialize(temporal_modes);
+			cortao.temporal_shader_version = cortao.temporal_shader.version_create();
+			cortao.temporal_pipeline.create_compute_pipeline(cortao.temporal_shader.version_get_shader(cortao.temporal_shader_version, 0));
+		}
+
+		{
+			RD::TextureFormat tf;
+			tf.format = RD::DATA_FORMAT_R16_UINT;
+			tf.texture_type = RD::TEXTURE_TYPE_3D;
+			tf.width = CORTAO_LUT_DIRECTION_RESOLUTION;
+			tf.height = CORTAO_LUT_DIRECTION_RESOLUTION;
+			tf.depth = CORTAO_LUT_RADIUS_RESOLUTION;
+			tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT;
+
+			Vector<Vector<uint8_t>> lut_data;
+			lut_data.push_back(cortao_generate_occluder_lookup_table());
+			cortao.occluder_lookup_table = RD::get_singleton()->texture_create(tf, RD::TextureView(), lut_data);
+			RD::get_singleton()->set_resource_name(cortao.occluder_lookup_table, "CORTAO Occluder Lookup Table");
+		}
+
+		{
+			RD::SamplerState sampler_state;
+			sampler_state.mag_filter = RD::SAMPLER_FILTER_NEAREST;
+			sampler_state.min_filter = RD::SAMPLER_FILTER_NEAREST;
+			sampler_state.mip_filter = RD::SAMPLER_FILTER_NEAREST;
+			cortao.nearest_clamp_sampler = RD::get_singleton()->sampler_create(sampler_state);
+
+			sampler_state.repeat_u = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_BORDER;
+			sampler_state.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_BORDER;
+			sampler_state.repeat_w = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_BORDER;
+			sampler_state.border_color = RD::SAMPLER_BORDER_COLOR_INT_TRANSPARENT_BLACK;
+			cortao.nearest_border_int_sampler = RD::get_singleton()->sampler_create(sampler_state);
+
+			sampler_state.border_color = RD::SAMPLER_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+			cortao.nearest_border_float_sampler = RD::get_singleton()->sampler_create(sampler_state);
+		}
+	}
+
 	// Screen Space Reflections
 	ssr_half_size = GLOBAL_GET("rendering/environment/screen_space_reflection/half_size");
 
@@ -483,6 +638,27 @@ SSEffects::~SSEffects() {
 		ssao.importance_map_shader.version_free(ssao.importance_map_shader_version);
 
 		RD::get_singleton()->free_rid(ssao.importance_map_load_counter);
+	}
+
+	{
+		cortao.prepass_pipeline.free();
+		for (int i = 0; i < CORTAO_SAMPLE_COUNT_VARIANTS; i++) {
+			cortao.main_pipelines[i].free();
+		}
+		for (int i = 0; i < CORTAO_FILTER_VARIANTS; i++) {
+			cortao.filter_pipelines[i].free();
+		}
+
+		cortao.prepass_shader.version_free(cortao.prepass_shader_version);
+		cortao.main_shader.version_free(cortao.main_shader_version);
+		cortao.filter_shader.version_free(cortao.filter_shader_version);
+		cortao.temporal_pipeline.free();
+		cortao.temporal_shader.version_free(cortao.temporal_shader_version);
+
+		RD::get_singleton()->free_rid(cortao.occluder_lookup_table);
+		RD::get_singleton()->free_rid(cortao.nearest_clamp_sampler);
+		RD::get_singleton()->free_rid(cortao.nearest_border_int_sampler);
+		RD::get_singleton()->free_rid(cortao.nearest_border_float_sampler);
 	}
 
 	{
@@ -1095,9 +1271,18 @@ void SSEffects::gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_sl
 	RD::get_singleton()->compute_list_add_barrier(p_compute_list);
 }
 
+bool SSEffects::ssao_uses_cortao(const Projection &p_projection) const {
+	return GLOBAL_GET_CACHED(bool, "rendering/driver/ssao/use_cortao") && !p_projection.is_orthogonal();
+}
+
 void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings) {
 	if (p_ssao_buffers.half_size != ssao_half_size) {
 		p_render_buffers->clear_context(RB_SCOPE_SSAO);
+	}
+
+	bool use_cortao = GLOBAL_GET_CACHED(bool, "rendering/driver/ssao/use_cortao");
+	if (!use_cortao && p_render_buffers->has_texture(RB_SCOPE_CORTAO, RB_UNFILTERED)) {
+		p_render_buffers->clear_context(RB_SCOPE_CORTAO);
 	}
 
 	p_ssao_buffers.half_size = ssao_half_size;
@@ -1113,6 +1298,14 @@ void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 		p_ssao_buffers.half_buffer_height = (p_settings.full_screen_size.y + 3) / 4;
 	}
 
+	if (!use_cortao) {
+		ssao_allocate_assao_buffers(p_render_buffers, p_ssao_buffers);
+	}
+
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
+}
+
+void SSEffects::ssao_allocate_assao_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, const SSAORenderBuffers &p_ssao_buffers) {
 	uint32_t view_count = p_render_buffers->get_view_count();
 	Size2i full_size = Size2i(p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height);
 	Size2i half_size = Size2i(p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height);
@@ -1124,10 +1317,18 @@ void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, RD::DATA_FORMAT_R8G8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, full_size, 4 * view_count);
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_MAP, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_PONG, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
 }
 
 void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
+	if (ssao_uses_cortao(p_projection)) {
+		generate_cortao(p_render_buffers, p_ssao_buffers, p_view, p_normal_buffer, p_projection, p_settings);
+		return;
+	}
+
+	if (!p_render_buffers->has_texture(RB_SCOPE_SSAO, RB_DEINTERLEAVED)) {
+		ssao_allocate_assao_buffers(p_render_buffers, p_ssao_buffers);
+	}
+
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -1421,6 +1622,257 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 
 	int zero[1] = { 0 };
 	RD::get_singleton()->buffer_update(ssao.importance_map_load_counter, 0, sizeof(uint32_t), &zero);
+}
+
+void SSEffects::generate_cortao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	const Size2i size = p_settings.full_screen_size;
+	ERR_FAIL_COND(size.x <= 0 || size.y <= 0 || size.x > 0xFFFF || size.y > 0xFFFF);
+	const uint32_t view_count = p_render_buffers->get_view_count();
+	ERR_FAIL_COND(p_view >= 2);
+	const uint32_t packed_resolution = uint32_t(size.x) | (uint32_t(size.y) << 16u);
+
+	uint32_t mip_count = 1;
+	while (mip_count < CORTAO_MAX_MIPMAPS && ((size.x >> mip_count) > 0 || (size.y >> mip_count) > 0)) {
+		mip_count++;
+	}
+
+	const bool use_filter = ssao_blur_passes > 0;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+
+	ERR_FAIL_UNSIGNED_INDEX(p_settings.history_slot, 2u);
+	SSAORenderBuffers::CORTAOHistory &state = p_ssao_buffers.cortao_history[p_settings.history_slot];
+	const StringName packed_data_name = p_settings.history_slot == 0 ? RB_PACKED_DATA : RB_PACKED_DATA_SHARED;
+	const StringName history_name = p_settings.history_slot == 0 ? RB_HISTORY : RB_HISTORY_SHARED;
+
+	if (!p_render_buffers->has_texture(RB_SCOPE_CORTAO, RB_UNFILTERED)) {
+		p_render_buffers->create_texture(RB_SCOPE_CORTAO, RB_UNFILTERED, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, view_count);
+	}
+	if (!p_render_buffers->has_texture(RB_SCOPE_CORTAO, history_name)) {
+		p_render_buffers->create_texture(RB_SCOPE_CORTAO, packed_data_name, RD::DATA_FORMAT_R32_UINT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, view_count * 2, mip_count);
+		p_render_buffers->create_texture(RB_SCOPE_CORTAO, history_name, RD::DATA_FORMAT_R16G16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, view_count * 2);
+		state.valid = false;
+	}
+	if (use_filter && !p_render_buffers->has_texture(RB_SCOPE_CORTAO, RB_FILTERED)) {
+		p_render_buffers->create_texture(RB_SCOPE_CORTAO, RB_FILTERED, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, view_count);
+	}
+
+	if (p_view == 0 && frame != state.last_frame) {
+		state.use_history = state.valid && frame - state.last_frame <= 2;
+		state.index ^= 1;
+		state.last_frame = frame;
+		state.prev_transform = state.current_transform;
+		for (uint32_t i = 0; i < 2; i++) {
+			state.prev_projection[i] = state.current_projection[i];
+		}
+	}
+
+	const uint32_t current_layer = p_view * 2 + state.index;
+	const uint32_t previous_layer = p_view * 2 + (state.index ^ 1);
+
+	RID packed_data = p_render_buffers->get_texture_slice(RB_SCOPE_CORTAO, packed_data_name, current_layer, 0, 1, mip_count);
+	RID prev_packed_data = p_render_buffers->get_texture_slice(RB_SCOPE_CORTAO, packed_data_name, previous_layer, 0, 1, 1);
+	RID history = p_render_buffers->get_texture_slice(RB_SCOPE_CORTAO, history_name, current_layer, 0);
+	RID prev_history = p_render_buffers->get_texture_slice(RB_SCOPE_CORTAO, history_name, previous_layer, 0);
+	RID ao_unfiltered = p_render_buffers->get_texture_slice(RB_SCOPE_CORTAO, RB_UNFILTERED, p_view, 0);
+	RID ao_filtered = use_filter ? p_render_buffers->get_texture_slice(RB_SCOPE_CORTAO, RB_FILTERED, p_view, 0) : RID();
+	RID ao_final = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_FINAL, p_view, 0);
+
+	const float max_screenspace_radius_height_ratio = GLOBAL_GET_CACHED(float, "rendering/driver/ssao/cortao_screen_radius");
+	const int temporal_frames = GLOBAL_GET_CACHED(int, "rendering/driver/ssao/cortao_temporal_frames");
+	const float remap_scale = GLOBAL_GET_CACHED(float, "rendering/driver/ssao/cortao_remap_scale");
+	const float horizon_scale = MAX(0.0f, 1.0f - float(GLOBAL_GET_CACHED(float, "rendering/driver/ssao/cortao_remap_horizon_falloff")) * p_settings.horizon);
+	const float remap_exponent_slope = GLOBAL_GET_CACHED(float, "rendering/driver/ssao/cortao_remap_exponent_radius_slope");
+	const float remap_exponent_horizon_slope = GLOBAL_GET_CACHED(float, "rendering/driver/ssao/cortao_remap_exponent_horizon_slope");
+	const float remap_exponent = MAX(0.3f, float(GLOBAL_GET_CACHED(float, "rendering/driver/ssao/cortao_remap_exponent")) + remap_exponent_slope * Math::log2(MAX(p_settings.radius, 0.001f)) + remap_exponent_horizon_slope * p_settings.horizon);
+
+	const Projection inverse_projection = p_projection.inverse();
+	const float inv_x = inverse_projection.columns[0][0];
+	const float inv_y = inverse_projection.columns[1][1];
+	const float inv_offset_x = inverse_projection.columns[3][0];
+	const float inv_offset_y = inverse_projection.columns[3][1];
+	const float proj_y = p_projection.columns[1][1];
+
+	float unproject_params[4] = {
+		2.0f * inv_x,
+		-2.0f * inv_y,
+		-inv_x + inv_offset_x,
+		inv_y + inv_offset_y,
+	};
+
+	auto get_projection_params = [](const Projection &p_proj, float *r_params) {
+		r_params[0] = 0.5f * p_proj.columns[0][0];
+		r_params[1] = -0.5f * p_proj.columns[1][1];
+		r_params[2] = -0.5f + 0.5f * p_proj.columns[2][0];
+		r_params[3] = -0.5f - 0.5f * p_proj.columns[2][1];
+	};
+
+	Projection correction;
+	correction.set_depth_correction(false);
+	const Projection corrected_projection = correction * p_projection;
+	const float depth_a = corrected_projection.columns[2][2];
+	const float depth_b = corrected_projection.columns[3][2];
+
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->draw_command_begin_label("Process CORTAO");
+
+	{
+		RD::get_singleton()->draw_command_begin_label("Prepass");
+
+		CORTAOPrepassPushConstant push_constant;
+		memset(&push_constant, 0, sizeof(CORTAOPrepassPushConstant));
+		push_constant.packed_resolution = packed_resolution;
+		push_constant.depth_scale = 1.0f / depth_b;
+		push_constant.depth_offset = depth_a / depth_b;
+		push_constant.random_seed = hash_murmur3_one_32(uint32_t(frame));
+		push_constant.mip_count = mip_count;
+		push_constant.use_depth_normals = GLOBAL_GET_CACHED(bool, "rendering/driver/ssao/cortao_depth_normals") ? 1 : 0;
+		for (int i = 0; i < 4; i++) {
+			push_constant.unproject_params[i] = unproject_params[i];
+		}
+
+		RID shader = cortao.prepass_shader.version_get_shader(cortao.prepass_shader_version, 0);
+
+		RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ cortao.nearest_clamp_sampler, p_render_buffers->get_depth_texture(p_view) }));
+		RD::Uniform u_normal(RD::UNIFORM_TYPE_IMAGE, 1, p_normal_buffer);
+
+		RD::Uniform u_packed_mips;
+		u_packed_mips.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		u_packed_mips.binding = 0;
+		for (uint32_t i = 0; i < CORTAO_MAX_MIPMAPS; i++) {
+			u_packed_mips.append_id(p_render_buffers->get_texture_slice(RB_SCOPE_CORTAO, packed_data_name, current_layer, MIN(i, mip_count - 1), 1, 1));
+		}
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, cortao.prepass_pipeline.get_rid());
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_depth, u_normal), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_packed_mips), 1);
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(CORTAOPrepassPushConstant));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, size.x, size.y, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
+
+		RD::get_singleton()->draw_command_end_label();
+	}
+
+	{
+		RD::get_singleton()->draw_command_begin_label("Main Pass");
+
+		CORTAOMainPushConstant push_constant;
+		memset(&push_constant, 0, sizeof(CORTAOMainPushConstant));
+		push_constant.packed_resolution = packed_resolution;
+		push_constant.random_seed = 0x9E3779B9u;
+		push_constant.normal_bias = inv_x / float(size.x) * float(Math::SQRT2);
+		push_constant.radius = p_settings.radius;
+		for (int i = 0; i < 4; i++) {
+			push_constant.unproject_params[i] = unproject_params[i];
+		}
+		get_projection_params(p_projection, push_constant.projection_params);
+
+		const float max_apparent_circle_radius = inv_y * max_screenspace_radius_height_ratio * 2.0f;
+		push_constant.max_apparent_circle_radius_coefficient = max_apparent_circle_radius / Math::sqrt(max_apparent_circle_radius * max_apparent_circle_radius + 1.0f);
+		push_constant.mip_bias = Math::log2(proj_y * float(size.y) * 0.5f) - 4.0f;
+		push_constant.inverse_max_slope_compensation = 1.0f / 4.0f;
+		push_constant.backface_threshold = 0.5f;
+		push_constant.backface_boost = 0.0f;
+		push_constant.temporal_index = uint32_t(frame & 1023);
+
+		const int cortao_quality = GLOBAL_GET_CACHED(int, "rendering/driver/ssao/cortao_quality");
+		int variant = CLAMP(cortao_quality >= 0 ? cortao_quality : int(ssao_quality), 0, CORTAO_SAMPLE_COUNT_VARIANTS - 1);
+		RID shader = cortao.main_shader.version_get_shader(cortao.main_shader_version, variant);
+
+		RD::Uniform u_packed_data(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ cortao.nearest_border_int_sampler, packed_data }));
+		RD::Uniform u_normal(RD::UNIFORM_TYPE_IMAGE, 1, p_normal_buffer);
+		RD::Uniform u_lookup_table(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ cortao.nearest_clamp_sampler, cortao.occluder_lookup_table }));
+		RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 0, ao_unfiltered);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, cortao.main_pipelines[variant].get_rid());
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_packed_data, u_normal, u_lookup_table), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_dest), 1);
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(CORTAOMainPushConstant));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, size.x, size.y, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
+
+		RD::get_singleton()->draw_command_end_label();
+	}
+
+	if (use_filter) {
+		RD::get_singleton()->draw_command_begin_label("Filter Pass");
+
+		CORTAOFilterPushConstant push_constant;
+		memset(&push_constant, 0, sizeof(CORTAOFilterPushConstant));
+		push_constant.packed_resolution = packed_resolution;
+		push_constant.depth_sensitivity = 512.0f;
+		push_constant.normal_sensitivity = 128.0f;
+
+		int variant = ssao_blur_passes > 1 ? 1 : 0;
+		RID shader = cortao.filter_shader.version_get_shader(cortao.filter_shader_version, variant);
+
+		RD::Uniform u_packed_data(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ cortao.nearest_border_int_sampler, packed_data }));
+		RD::Uniform u_source_ao(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ cortao.nearest_border_float_sampler, ao_unfiltered }));
+		RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 0, ao_filtered);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, cortao.filter_pipelines[variant].get_rid());
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_packed_data, u_source_ao), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_dest), 1);
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(CORTAOFilterPushConstant));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, (size.x + 1) / 2, (size.y + 1) / 2, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
+
+		RD::get_singleton()->draw_command_end_label();
+	}
+
+	{
+		RD::get_singleton()->draw_command_begin_label("Temporal Pass");
+
+		CORTAOTemporalPushConstant push_constant;
+		memset(&push_constant, 0, sizeof(CORTAOTemporalPushConstant));
+		push_constant.packed_resolution = packed_resolution;
+		push_constant.max_frames = state.use_history ? float(MAX(temporal_frames, 1)) : 1.0f;
+		push_constant.intensity = p_settings.intensity * remap_scale * horizon_scale;
+		push_constant.power = p_settings.power;
+		for (int i = 0; i < 4; i++) {
+			push_constant.unproject_params[i] = unproject_params[i];
+		}
+		get_projection_params(state.prev_projection[p_view], push_constant.prev_projection_params);
+
+		Projection reproject = Projection(state.prev_transform.affine_inverse() * p_settings.camera_transform);
+		store_camera(reproject, push_constant.reproject);
+
+		push_constant.fade_out_mul = -1.0f / (ssao_fadeout_to - ssao_fadeout_from);
+		push_constant.fade_out_add = ssao_fadeout_from / (ssao_fadeout_to - ssao_fadeout_from) + 1.0f;
+		push_constant.remap_exponent = remap_exponent;
+
+		RID shader = cortao.temporal_shader.version_get_shader(cortao.temporal_shader_version, 0);
+		RID linear_sampler = material_storage->sampler_rd_get_default(RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+
+		RD::Uniform u_packed_data(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ cortao.nearest_border_int_sampler, packed_data }));
+		RD::Uniform u_prev_packed_data(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ cortao.nearest_border_int_sampler, prev_packed_data }));
+		RD::Uniform u_source_ao(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ cortao.nearest_clamp_sampler, use_filter ? ao_filtered : ao_unfiltered }));
+		RD::Uniform u_history(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ linear_sampler, prev_history }));
+		RD::Uniform u_dest_history(RD::UNIFORM_TYPE_IMAGE, 0, history);
+		RD::Uniform u_dest_ao(RD::UNIFORM_TYPE_IMAGE, 1, ao_final);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, cortao.temporal_pipeline.get_rid());
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_packed_data, u_prev_packed_data, u_source_ao, u_history), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_dest_history, u_dest_ao), 1);
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(CORTAOTemporalPushConstant));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, size.x, size.y, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
+
+		RD::get_singleton()->draw_command_end_label();
+	}
+
+	RD::get_singleton()->draw_command_end_label();
+	RD::get_singleton()->compute_list_end();
+
+	state.current_projection[p_view] = p_projection;
+	if (p_view == view_count - 1) {
+		state.current_transform = p_settings.camera_transform;
+		state.valid = true;
+	}
 }
 
 /* Screen Space Reflection */

@@ -134,6 +134,22 @@ Patches:
 - `0002-llvm-21-header.patch` ([GH-113850](https://github.com/godotengine/godot/pull/113850))
 
 
+## cortao
+
+- Upstream: https://github.com/theagentd/CORTAO
+- Version: 1.0.3 (420b168d88dd6f9276077ba62f3711cac9d7b46c, 2026)
+- License: MIT
+
+Files extracted from upstream source:
+
+- `CORTAOBase.h`, `CORTAOPrepass.h`, `CORTAOMainPass.h` and `CORTAOFilterPass.h` from `src/shaders`
+- `LICENSE` as `LICENSE.txt`
+
+Patches:
+
+- `0001-temporal-sequence.patch` (Godot-specific: per-frame low-discrepancy sample rotation for temporal accumulation)
+
+
 ## cvtt
 
 - Upstream: https://github.com/elasota/ConvectionKernels

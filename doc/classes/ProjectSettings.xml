@@ -2899,6 +2899,37 @@
 			If [code]true[/code], performs a previous depth pass before rendering 3D materials. This increases performance significantly in scenes with high overdraw, when complex materials and lighting are used. However, in scenes with few occluded surfaces, the depth prepass may reduce performance. If your game is viewed from a fixed angle that makes it easy to avoid overdraw (such as top-down or side-scrolling perspective), consider disabling the depth prepass to improve performance. This setting can be changed at run-time to optimize performance depending on the scene currently being viewed.
 			[b]Note:[/b] Depth prepass is only supported when using the Forward+ or Compatibility rendering method. When using the Mobile rendering method, there is no depth prepass performed.
 		</member>
+		<member name="rendering/driver/ssao/cortao_depth_normals" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], CORTAO reconstructs surface normals from the depth buffer instead of using the shading normals. Shading normals from normal maps or smoothed low-detail meshes (such as terrain LODs) can disagree with the rendered depth, which causes false occlusion on flat surfaces. Falls back to the shading normal where no neighboring depth is available. This setting can be changed at run-time.
+		</member>
+		<member name="rendering/driver/ssao/cortao_quality" type="int" setter="" getter="" default="-1">
+			Sample count of CORTAO's main pass: [code]0[/code] to [code]4[/code] select 4, 8, 12, 16 or 24 samples. [code]-1[/code] uses [member rendering/environment/ssao/quality] instead, so CORTAO can use fewer samples than the quality the default SSAO uses. This setting can be changed at run-time.
+		</member>
+		<member name="rendering/driver/ssao/cortao_remap_exponent" type="float" setter="" getter="" default="1.38">
+			Exponent of the curve that maps CORTAO's occlusion to the occlusion the default SSAO would compute at a radius of [code]1.0[/code] and a horizon of [code]0.0[/code], so that [member Environment.ssao_intensity] and [member Environment.ssao_power] give a similar result with both implementations. The default value was fitted against the default SSAO. See also [member rendering/driver/ssao/cortao_remap_exponent_horizon_slope], [member rendering/driver/ssao/cortao_remap_exponent_radius_slope], [member rendering/driver/ssao/cortao_remap_horizon_falloff] and [member rendering/driver/ssao/cortao_remap_scale].
+		</member>
+		<member name="rendering/driver/ssao/cortao_remap_exponent_horizon_slope" type="float" setter="" getter="" default="1.2">
+			Change of [member rendering/driver/ssao/cortao_remap_exponent] per unit of [member Environment.ssao_horizon]. A higher horizon makes the default SSAO drop weak occlusion faster than strong occlusion, so the exponent is raised with the horizon to compensate. The default value was fitted against the default SSAO.
+		</member>
+		<member name="rendering/driver/ssao/cortao_remap_exponent_radius_slope" type="float" setter="" getter="" default="0.0">
+			Change of [member rendering/driver/ssao/cortao_remap_exponent] per doubling of [member Environment.ssao_radius]. Negative values lower the exponent for larger radii, darkening large-radius occlusion. With the horizon terms ([member rendering/driver/ssao/cortao_remap_horizon_falloff] and [member rendering/driver/ssao/cortao_remap_exponent_horizon_slope]) the best fit against the default SSAO is [code]0.0[/code].
+		</member>
+		<member name="rendering/driver/ssao/cortao_remap_horizon_falloff" type="float" setter="" getter="" default="1.3">
+			How strongly [member Environment.ssao_horizon] reduces CORTAO's occlusion. The default SSAO ignores occluders below the horizon angle, which weakens its occlusion roughly linearly with [member Environment.ssao_horizon]; CORTAO's remapped occlusion is multiplied by [code]max(0, 1 - cortao_remap_horizon_falloff * ssao_horizon)[/code] to match. The default value was fitted against the default SSAO.
+		</member>
+		<member name="rendering/driver/ssao/cortao_remap_scale" type="float" setter="" getter="" default="0.28">
+			Scale of the curve that maps CORTAO's occlusion to the occlusion the default SSAO would compute. See [member rendering/driver/ssao/cortao_remap_exponent].
+		</member>
+		<member name="rendering/driver/ssao/cortao_screen_radius" type="float" setter="" getter="" default="0.2">
+			Maximum radius of the CORTAO sampling area, as a ratio of the screen height. Limits the cost and blurriness of the occlusion on surfaces close to the camera when [member rendering/driver/ssao/use_cortao] is [code]true[/code]. Recommended values are between [code]0.1[/code] and [code]0.25[/code].
+		</member>
+		<member name="rendering/driver/ssao/cortao_temporal_frames" type="int" setter="" getter="" default="16">
+			Maximum number of frames CORTAO accumulates per pixel. Higher values reduce noise but make occlusion react slower to moving objects. History is reprojected using the camera movement and discarded where the surface changed. A value of [code]1[/code] disables the accumulation.
+		</member>
+		<member name="rendering/driver/ssao/use_cortao" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], screen-space ambient occlusion is computed with CORTAO (Circular Occluder Ray-Traced Ambient Occlusion) instead of the default SSAO implementation. [member Environment.ssao_radius] is used as the world-space occlusion radius, and [member Environment.ssao_intensity], [member Environment.ssao_power], [member rendering/environment/ssao/fadeout_from] and [member rendering/environment/ssao/fadeout_to] are applied the same way as with the default SSAO, after remapping (see [member rendering/driver/ssao/cortao_remap_exponent]). [member rendering/environment/ssao/quality] selects the sample count (4, 8, 12, 16 or 24 samples) unless [member rendering/driver/ssao/cortao_quality] overrides it and [member rendering/environment/ssao/blur_passes] selects the spatial filter ([code]0[/code] disables it, [code]1[/code] uses the small filter and [code]2[/code] or more uses the large filter). The result is accumulated over several frames, see [member rendering/driver/ssao/cortao_temporal_frames]. [member Environment.ssao_horizon] scales the occlusion down like the default SSAO does (see [member rendering/driver/ssao/cortao_remap_horizon_falloff]). [member Environment.ssao_detail], [member Environment.ssao_sharpness] and [member rendering/environment/ssao/half_size] are ignored. This setting can be changed at run-time.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method. Orthogonal cameras always use the default SSAO implementation.
+		</member>
 		<member name="rendering/driver/threads/thread_model" type="int" setter="" getter="" default="1" experimental="This setting has several known bugs which can lead to crashing, especially when using particles or resizing the window. Not recommended for use in production at this stage.">
 			The thread model to use for rendering. Rendering on a thread may improve performance, but synchronizing to the main thread can cause a bit more jitter.
 		</member>
