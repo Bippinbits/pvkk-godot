@@ -372,6 +372,17 @@ public:
 
 	uint32_t pipeline_compilations[RS::PIPELINE_SOURCE_MAX] = {};
 
+	struct LateCompileStats {
+		Mutex mutex;
+		std::atomic<bool> strict = false;
+		HashSet<uint64_t> reported;
+	};
+
+	LateCompileStats late_compile_stats;
+	static thread_local uint64_t report_surface_format;
+	static thread_local bool report_surface_instanced;
+	static void _report_pipeline_compile(ShaderData *p_shader, const ShaderData::PipelineKey &p_key, RS::PipelineSource p_source);
+
 	SceneShaderForwardClustered();
 	~SceneShaderForwardClustered();
 

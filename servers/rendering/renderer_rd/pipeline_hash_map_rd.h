@@ -47,6 +47,9 @@ private:
 	Mutex compiled_queue_mutex;
 	RBSet<uint32_t> compilation_set;
 	HashMap<uint32_t, WorkerThreadPool::TaskID> compilation_tasks;
+	std::atomic<uint32_t> completed_count = 0;
+	typedef void (*ReportFunction)(CreationClass *, const Key &, RS::PipelineSource);
+	ReportFunction report_function = nullptr;
 	Mutex local_mutex;
 
 	bool _add_new_pipelines_to_map() {
@@ -92,6 +95,21 @@ private:
 	}
 
 public:
+	void set_report_function(ReportFunction p_function) {
+		report_function = p_function;
+	}
+
+	uint32_t get_pending_count() {
+		MutexLock local_lock(local_mutex);
+		uint32_t submitted = compilation_set.size();
+		uint32_t completed = completed_count.load();
+		return submitted > completed ? submitted - completed : 0;
+	}
+
+	void mark_compilation_finished() {
+		completed_count.fetch_add(1);
+	}
+
 	void add_compiled_pipeline(uint32_t p_hash, RID p_pipeline) {
 		compiled_queue_mutex.lock();
 		compiled_queue.push_back({ p_hash, p_pipeline });
@@ -110,6 +128,9 @@ public:
 
 		// Record the pipeline as submitted, a task can't be started for it again.
 		compilation_set.insert(p_key_hash);
+		if (report_function != nullptr) {
+			report_function(creation_object, p_key, p_source);
+		}
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -213,6 +234,7 @@ public:
 
 		hash_map.clear();
 		compilation_set.clear();
+		completed_count.store(0);
 	}
 
 	// Set the external pipeline compilations array to increase the counters on every time a pipeline is compiled.

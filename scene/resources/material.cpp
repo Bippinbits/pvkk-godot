@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "material.h"
+#include "scene/resources/placeholder_textures.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -581,6 +582,25 @@ ShaderMaterial::~ShaderMaterial() {
 /////////////////////////////////
 
 HashMap<BaseMaterial3D::MaterialKey, BaseMaterial3D::ShaderData, BaseMaterial3D::MaterialKey> BaseMaterial3D::shader_map;
+bool BaseMaterial3D::record_new_shaders = false;
+HashMap<BaseMaterial3D::MaterialKey, Ref<BaseMaterial3D>, BaseMaterial3D::MaterialKey> BaseMaterial3D::precompile_materials;
+Ref<Texture2D> BaseMaterial3D::precompile_texture;
+
+static String _shader_key_hex(const void *p_key, int p_size) {
+	return String::hex_encode_buffer((const uint8_t *)p_key, p_size);
+}
+
+void BaseMaterial3D::set_record_new_shaders(bool p_enabled) {
+	record_new_shaders = p_enabled;
+	if (!p_enabled) {
+		return;
+	}
+	MutexLock lock(shader_map_mutex);
+	for (const KeyValue<MaterialKey, ShaderData> &kv : shader_map) {
+		print_line(vformat("[PipelineRecord] base_material #%x %s", uint32_t(RS::get_singleton()->shader_get_code(kv.value.shader).hash()), _shader_key_hex(&kv.key, sizeof(MaterialKey))));
+	}
+}
+
 Mutex BaseMaterial3D::shader_map_mutex;
 BaseMaterial3D::ShaderNames *BaseMaterial3D::shader_names = nullptr;
 Mutex BaseMaterial3D::material_mutex;
@@ -674,12 +694,76 @@ void BaseMaterial3D::init_shaders() {
 HashMap<uint64_t, Ref<StandardMaterial3D>> BaseMaterial3D::materials_for_2d;
 
 void BaseMaterial3D::finish_shaders() {
+	precompile_materials.clear();
+	precompile_texture.unref();
 	materials_for_2d.clear();
 
 	dirty_materials.clear();
 
 	memdelete(shader_names);
 	shader_names = nullptr;
+}
+
+PackedByteArray BaseMaterial3D::get_shader_key() const {
+	MaterialKey mk = _compute_key();
+	PackedByteArray key;
+	key.resize(sizeof(MaterialKey));
+	memcpy(key.ptrw(), &mk, sizeof(MaterialKey));
+	return key;
+}
+
+void BaseMaterial3D::_apply_key(const MaterialKey &p_key) {
+	detail_uv = DetailUV(p_key.detail_uv);
+	blend_mode = BlendMode(p_key.blend_mode);
+	depth_draw_mode = DepthDrawMode(p_key.depth_draw_mode);
+	depth_test = DepthTest(p_key.depth_test);
+	cull_mode = CullMode(p_key.cull_mode);
+	texture_filter = TextureFilter(p_key.texture_filter);
+	transparency = Transparency(p_key.transparency);
+	shading_mode = ShadingMode(p_key.shading_mode);
+	roughness_texture_channel = TextureChannel(p_key.roughness_channel);
+	detail_blend_mode = BlendMode(p_key.detail_blend_mode);
+	diffuse_mode = DiffuseMode(p_key.diffuse_mode);
+	specular_mode = SpecularMode(p_key.specular_mode);
+	billboard_mode = BillboardMode(p_key.billboard_mode);
+	deep_parallax = p_key.deep_parallax;
+	grow_enabled = p_key.grow;
+	proximity_fade_enabled = p_key.proximity_fade;
+	distance_fade = DistanceFadeMode(p_key.distance_fade);
+	emission_op = EmissionOperator(p_key.emission_op);
+	alpha_antialiasing_mode = AlphaAntiAliasing(p_key.alpha_antialiasing_mode);
+	stencil_mode = StencilMode(p_key.stencil_mode);
+	stencil_flags = p_key.stencil_flags;
+	stencil_compare = StencilCompare(p_key.stencil_compare);
+	stencil_reference = p_key.stencil_reference;
+	for (uint32_t i = 0; i < FEATURE_MAX; i++) {
+		features[i] = p_key.feature_mask & (1U << i);
+	}
+	for (uint32_t i = 0; i < FLAG_MAX; i++) {
+		flags[i] = p_key.flags & (1U << i);
+	}
+	for (uint32_t i = 0; i < TEXTURE_MAX; i++) {
+		textures[i] = (p_key.texture_mask & (1U << i)) ? precompile_texture : Ref<Texture2D>();
+	}
+}
+
+RID BaseMaterial3D::get_material_for_shader_key(const PackedByteArray &p_key) {
+	ERR_FAIL_COND_V_MSG(p_key.size() != int(sizeof(MaterialKey)), RID(), vformat("Shader key has %d bytes, this engine uses %d.", p_key.size(), int(sizeof(MaterialKey))));
+	MaterialKey mk;
+	memcpy(&mk, p_key.ptr(), sizeof(MaterialKey));
+	Ref<BaseMaterial3D> *existing = precompile_materials.getptr(mk);
+	if (existing) {
+		return (*existing)->get_rid();
+	}
+	if (precompile_texture.is_null()) {
+		precompile_texture = Ref<Texture2D>(memnew(PlaceholderTexture2D));
+	}
+	Ref<BaseMaterial3D> material = mk.orm ? Ref<BaseMaterial3D>(memnew(ORMMaterial3D)) : Ref<BaseMaterial3D>(memnew(StandardMaterial3D));
+	material->_apply_key(mk);
+	material->_update_shader();
+	ERR_FAIL_COND_V_MSG(!(material->current_key == mk), RID(), "Shader key does not round-trip through BaseMaterial3D.");
+	precompile_materials.insert(mk, material);
+	return material->get_rid();
 }
 
 void BaseMaterial3D::_update_shader() {
@@ -2169,6 +2253,9 @@ void fragment() {)";
 		// ShaderData will be inserted with a users count of 0, but we
 		// increment unconditionally outside this if block, whilst still under lock.
 		v = &shader_map.insert(mk, shader_data)->value;
+		if (unlikely(record_new_shaders)) {
+			print_line(vformat("[PipelineRecord] base_material #%x %s", uint32_t(code.hash()), _shader_key_hex(&mk, sizeof(MaterialKey))));
+		}
 	}
 
 	shader_rid = v->shader;
@@ -3436,6 +3523,9 @@ Shader::Mode BaseMaterial3D::get_shader_mode() const {
 }
 
 void BaseMaterial3D::_bind_methods() {
+	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("set_record_new_shaders", "enabled"), &BaseMaterial3D::set_record_new_shaders);
+	ClassDB::bind_method(D_METHOD("get_shader_key"), &BaseMaterial3D::get_shader_key);
+	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("get_material_for_shader_key", "key"), &BaseMaterial3D::get_material_for_shader_key);
 	ClassDB::bind_method(D_METHOD("set_albedo", "albedo"), &BaseMaterial3D::set_albedo);
 	ClassDB::bind_method(D_METHOD("get_albedo"), &BaseMaterial3D::get_albedo);
 

@@ -294,6 +294,20 @@ bool RenderForwardClustered::free(RID p_rid) {
 
 void RenderForwardClustered::update() {
 	RendererSceneRenderRD::update();
+	if (global_pipeline_data_reset_pending.exchange(false)) {
+		GlobalPipelineData declared;
+		declared.key = global_pipeline_data_declared_key.load();
+		if (declared.use_motion_vectors || declared.use_separate_specular || declared.use_lightmaps || declared.use_voxelgi || declared.use_sdfgi) {
+			scene_shader.enable_advanced_shader_group(declared.use_multiview);
+		}
+		if (declared.use_multiview) {
+			scene_shader.enable_multiview_shader_group();
+		}
+		global_pipeline_data_required.key = 0;
+		global_pipeline_data_reported_key = 0;
+		global_pipeline_data_reported_samples = 0;
+		msaa_samples_reported_mask = 0;
+	}
 	_update_global_pipeline_data_requirements_from_project();
 	_update_global_pipeline_data_requirements_from_light_storage();
 }
@@ -1692,6 +1706,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
+	check_render_msaa_against_declared(uint32_t(rb->get_texture_samples()));
 
 	// Tag each viewport's render with its target resolution so the calls are distinguishable in the profiler.
 	CharString _rs_label = (itos(rb->get_internal_size().x) + "x" + itos(rb->get_internal_size().y)).utf8();
@@ -4591,7 +4606,10 @@ void RenderForwardClustered::_mesh_compile_pipeline_for_surface(SceneShaderForwa
 	r_pipeline_key.vertex_format_id = mesh_storage->mesh_surface_get_vertex_format(p_mesh_surface, input_mask, p_instanced_surface, pipeline_motion_vectors, emulate_point_size);
 	r_pipeline_key.ubershader = p_ubershader;
 
+	SceneShaderForwardClustered::report_surface_format = mesh_storage->mesh_surface_get_format(p_mesh_surface);
+	SceneShaderForwardClustered::report_surface_instanced = p_instanced_surface;
 	p_shader->pipeline_hash_map.compile_pipeline(r_pipeline_key, r_pipeline_key.hash(), p_source, p_ubershader);
+	SceneShaderForwardClustered::report_surface_format = 0;
 
 	if (r_pipeline_pairs != nullptr) {
 		r_pipeline_pairs->push_back({ p_shader, r_pipeline_key });
@@ -4770,13 +4788,133 @@ void RenderForwardClustered::_update_dirty_geometry_instances() {
 	_update_dirty_geometry_pipelines();
 }
 
+static const uint32_t GLOBAL_PIPELINE_SAMPLES_MASK = 0x7;
+
+RenderForwardClustered::GlobalPipelineData RenderForwardClustered::_get_effective_global_pipeline_data() const {
+	GlobalPipelineData effective = global_pipeline_data_required;
+	if (global_pipeline_data_locked.load()) {
+		effective.key |= (global_pipeline_data_declared_key.load() & ~GLOBAL_PIPELINE_SAMPLES_MASK);
+	}
+	return effective;
+}
+
+String RenderForwardClustered::_global_pipeline_flags_to_string(uint32_t p_key) {
+	GlobalPipelineData d;
+	d.key = p_key;
+	PackedStringArray names;
+	if (d.use_reflection_probes) {
+		names.push_back("use_reflection_probes");
+	}
+	if (d.use_separate_specular) {
+		names.push_back("use_separate_specular");
+	}
+	if (d.use_motion_vectors) {
+		names.push_back("use_motion_vectors");
+	}
+	if (d.use_normal_and_roughness) {
+		names.push_back("use_normal_and_roughness");
+	}
+	if (d.use_lightmaps) {
+		names.push_back("use_lightmaps");
+	}
+	if (d.use_voxelgi) {
+		names.push_back("use_voxelgi");
+	}
+	if (d.use_sdfgi) {
+		names.push_back("use_sdfgi");
+	}
+	if (d.use_multiview) {
+		names.push_back("use_multiview");
+	}
+	if (d.use_16_bit_shadows) {
+		names.push_back("use_16_bit_shadows");
+	}
+	if (d.use_32_bit_shadows) {
+		names.push_back("use_32_bit_shadows");
+	}
+	if (d.use_shadow_cubemaps) {
+		names.push_back("use_shadow_cubemaps");
+	}
+	if (d.use_shadow_dual_paraboloid) {
+		names.push_back("use_shadow_dual_paraboloid");
+	}
+	return String(", ").join(names);
+}
+
+void RenderForwardClustered::_check_global_pipeline_data_lock() {
+	if (!global_pipeline_data_locked.load()) {
+		return;
+	}
+	GlobalPipelineData declared;
+	declared.key = global_pipeline_data_declared_key.load();
+	uint32_t extra = global_pipeline_data_required.key & ~declared.key & ~GLOBAL_PIPELINE_SAMPLES_MASK & ~global_pipeline_data_reported_key;
+	if (extra != 0) {
+		global_pipeline_data_reported_key |= extra;
+		ERR_PRINT(vformat("Render feature(s) used that were not declared via RenderingServer.set_pipeline_global_features(): %s. Every geometry instance gets its pipelines recompiled. Add them to the declared set.", _global_pipeline_flags_to_string(extra)));
+	}
+	if (global_pipeline_data_required.texture_samples != declared.texture_samples && global_pipeline_data_required.texture_samples != global_pipeline_data_reported_samples) {
+		global_pipeline_data_reported_samples = global_pipeline_data_required.texture_samples;
+		ERR_PRINT(vformat("Project MSAA (texture_samples=%d) differs from the declared pipeline features (texture_samples=%d).", global_pipeline_data_required.texture_samples, declared.texture_samples));
+	}
+}
+
+void RenderForwardClustered::check_render_msaa_against_declared(uint32_t p_samples) {
+	if (!global_pipeline_data_locked.load()) {
+		return;
+	}
+	GlobalPipelineData declared;
+	declared.key = global_pipeline_data_declared_key.load();
+	if (p_samples == declared.texture_samples || p_samples >= 32 || (msaa_samples_reported_mask & (1u << p_samples))) {
+		return;
+	}
+	msaa_samples_reported_mask |= (1u << p_samples);
+	WARN_PRINT(vformat("A viewport renders with MSAA texture_samples=%d but pipelines are declared for texture_samples=%d. Its pipelines compile on first draw.", p_samples, declared.texture_samples));
+}
+
+void RenderForwardClustered::set_pipeline_precompile_strict(bool p_strict) {
+	scene_shader.late_compile_stats.strict.store(p_strict);
+}
+
+uint32_t RenderForwardClustered::get_pipeline_compilations_pending() {
+	uint32_t pending = 0;
+	SelfList<SceneShaderForwardClustered::ShaderData> *e = scene_shader.shader_list.first();
+	while (e) {
+		pending += e->self()->pipeline_hash_map.get_pending_count();
+		e = e->next();
+	}
+	return pending;
+}
+
+void RenderForwardClustered::set_pipeline_global_features(const Dictionary &p_features, bool p_lock) {
+	GlobalPipelineData d;
+	d.key = 0;
+	d.texture_samples = uint32_t(int(p_features.get("texture_samples", 0)));
+	d.use_reflection_probes = bool(p_features.get("use_reflection_probes", false));
+	d.use_separate_specular = bool(p_features.get("use_separate_specular", false));
+	d.use_motion_vectors = bool(p_features.get("use_motion_vectors", false));
+	d.use_normal_and_roughness = bool(p_features.get("use_normal_and_roughness", false));
+	d.use_lightmaps = bool(p_features.get("use_lightmaps", false));
+	d.use_voxelgi = bool(p_features.get("use_voxelgi", false));
+	d.use_sdfgi = bool(p_features.get("use_sdfgi", false));
+	d.use_multiview = bool(p_features.get("use_multiview", false));
+	d.use_16_bit_shadows = bool(p_features.get("use_16_bit_shadows", false));
+	d.use_32_bit_shadows = bool(p_features.get("use_32_bit_shadows", false));
+	d.use_shadow_cubemaps = bool(p_features.get("use_shadow_cubemaps", false));
+	d.use_shadow_dual_paraboloid = bool(p_features.get("use_shadow_dual_paraboloid", false));
+	global_pipeline_data_declared_key.store(d.key);
+	global_pipeline_data_locked.store(p_lock);
+	global_pipeline_data_reset_pending.store(true);
+}
+
 void RenderForwardClustered::_update_dirty_geometry_pipelines() {
-	if (global_pipeline_data_required.key != global_pipeline_data_compiled.key) {
+	_check_global_pipeline_data_lock();
+	const GlobalPipelineData effective = _get_effective_global_pipeline_data();
+	if (effective.key != global_pipeline_data_compiled.key) {
 		// Go through the entire list of surfaces and compile pipelines for everything again.
 		SelfList<GeometryInstanceSurfaceDataCache> *list = geometry_surface_compilation_all_list.first();
 		while (list != nullptr) {
 			GeometryInstanceSurfaceDataCache *surface_cache = list->self();
-			_mesh_generate_all_pipelines_for_surface_cache(surface_cache, global_pipeline_data_required);
+			_mesh_generate_all_pipelines_for_surface_cache(surface_cache, effective);
 
 			if (surface_cache->compilation_dirty_element.in_list()) {
 				// Remove any elements from the dirty list as they don't need to be processed again.
@@ -4786,7 +4924,7 @@ void RenderForwardClustered::_update_dirty_geometry_pipelines() {
 			list = list->next();
 		}
 
-		global_pipeline_data_compiled.key = global_pipeline_data_required.key;
+		global_pipeline_data_compiled.key = effective.key;
 	} else {
 		// Compile pipelines only for the dirty list.
 		if (!geometry_surface_compilation_dirty_list.first()) {
@@ -4916,7 +5054,41 @@ void render_forward_clustered_set_skip_pipeline_wait(bool p_skip) {
 	RenderForwardClustered::skip_pipeline_wait = p_skip;
 }
 
+void render_forward_clustered_set_pipeline_global_features(const Dictionary &p_features, bool p_lock) {
+	RenderForwardClustered *rfc = RenderForwardClustered::get_singleton();
+	if (rfc == nullptr) {
+		return;
+	}
+	rfc->set_pipeline_global_features(p_features, p_lock);
+}
+
+void render_forward_clustered_set_pipeline_precompile_strict(bool p_strict) {
+	RenderForwardClustered *rfc = RenderForwardClustered::get_singleton();
+	if (rfc != nullptr) {
+		rfc->set_pipeline_precompile_strict(p_strict);
+	}
+}
+
+int render_forward_clustered_get_pipeline_compilations_pending() {
+	RenderForwardClustered *rfc = RenderForwardClustered::get_singleton();
+	return rfc == nullptr ? 0 : int(rfc->get_pipeline_compilations_pending());
+}
+
 void RenderForwardClustered::mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) {
+	_mesh_generate_pipelines(p_mesh, p_background_compilation, false);
+}
+
+void RenderForwardClustered::mesh_precompile_pipelines(const RS::SurfaceData &p_surface, int p_blend_shape_count, bool p_transparent) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	RID mesh = mesh_storage->mesh_allocate();
+	mesh_storage->mesh_initialize(mesh);
+	mesh_storage->mesh_set_blend_shape_count(mesh, p_blend_shape_count);
+	mesh_storage->mesh_add_surface(mesh, p_surface);
+	_mesh_generate_pipelines(mesh, true, p_transparent);
+	mesh_storage->mesh_free(mesh);
+}
+
+void RenderForwardClustered::_mesh_generate_pipelines(RID p_mesh, bool p_background_compilation, bool p_force_transparent) {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
@@ -4958,10 +5130,10 @@ void RenderForwardClustered::mesh_generate_pipelines(RID p_mesh, bool p_backgrou
 		surface.shader_shadow = shader_shadow;
 		surface.instanced = mesh_storage->mesh_needs_instance(p_mesh, true);
 		surface.uses_opaque = !material->shader_data->uses_alpha_pass();
-		surface.uses_transparent = material->shader_data->uses_alpha_pass();
+		surface.uses_transparent = material->shader_data->uses_alpha_pass() || p_force_transparent;
 		surface.uses_depth = surface.uses_opaque || (surface.uses_transparent && material->shader_data->uses_depth_in_alpha_pass());
 		surface.can_use_lightmap = mesh_storage->mesh_surface_get_format(mesh_surface) & RS::ARRAY_FORMAT_TEX_UV2;
-		_mesh_compile_pipelines_for_surface(surface, global_pipeline_data_required, RS::PIPELINE_SOURCE_MESH, &pipeline_pairs);
+		_mesh_compile_pipelines_for_surface(surface, _get_effective_global_pipeline_data(), RS::PIPELINE_SOURCE_MESH, &pipeline_pairs);
 	}
 
 	// Wait for all the pipelines that were compiled. This will force the loader to wait on all ubershader pipelines to be ready.

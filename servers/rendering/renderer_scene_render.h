@@ -63,6 +63,7 @@ public:
 	/* PIPELINES */
 
 	virtual void mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) = 0;
+	virtual void mesh_precompile_pipelines(const RS::SurfaceData &p_surface, int p_blend_shape_count, bool p_transparent) {}
 	virtual uint32_t get_pipeline_compilations(RS::PipelineSource p_source) = 0;
 
 	/* SDFGI UPDATE */

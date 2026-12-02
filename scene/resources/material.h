@@ -415,6 +415,9 @@ private:
 	};
 
 	static HashMap<MaterialKey, ShaderData, MaterialKey> shader_map;
+	static bool record_new_shaders;
+	static HashMap<MaterialKey, Ref<BaseMaterial3D>, MaterialKey> precompile_materials;
+	static Ref<Texture2D> precompile_texture;
 	static Mutex shader_map_mutex;
 
 	MaterialKey current_key;
@@ -583,6 +586,7 @@ private:
 	SelfList<BaseMaterial3D> element;
 
 	void _update_shader();
+	void _apply_key(const MaterialKey &p_key);
 	_FORCE_INLINE_ void _queue_shader_change();
 	void _check_material_rid();
 	void _material_set_param(const StringName &p_name, const Variant &p_value);
@@ -931,6 +935,9 @@ public:
 	static void init_shaders();
 	static void finish_shaders();
 	static void flush_changes();
+	static void set_record_new_shaders(bool p_enabled);
+	PackedByteArray get_shader_key() const;
+	static RID get_material_for_shader_key(const PackedByteArray &p_key);
 
 	static Ref<Material> get_material_for_2d(bool p_shaded, Transparency p_transparency, bool p_double_sided, bool p_billboard = false, bool p_billboard_y = false, bool p_msdf = false, bool p_no_depth = false, bool p_fixed_size = false, TextureFilter p_filter = TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, AlphaAntiAliasing p_alpha_antialiasing_mode = ALPHA_ANTIALIASING_OFF, bool p_texture_repeat = false, RID *r_shader_rid = nullptr);
 

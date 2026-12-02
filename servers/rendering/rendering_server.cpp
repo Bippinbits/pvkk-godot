@@ -41,6 +41,9 @@
 // (RenderForwardClustered::skip_pipeline_wait). Forward-declared instead of pulling
 // in render_forward_clustered.h's full RD/shader-codegen include chain here.
 void render_forward_clustered_set_skip_pipeline_wait(bool p_skip);
+void render_forward_clustered_set_pipeline_global_features(const Dictionary &p_features, bool p_lock);
+void render_forward_clustered_set_pipeline_precompile_strict(bool p_strict);
+int render_forward_clustered_get_pipeline_compilations_pending();
 
 RenderingServer *RenderingServer::singleton = nullptr;
 RenderingServer *(*RenderingServer::create_func)() = nullptr;
@@ -2145,6 +2148,42 @@ void RenderingServer::set_skip_mesh_pipeline_wait(bool p_skip) {
 	render_forward_clustered_set_skip_pipeline_wait(p_skip);
 }
 
+RenderingServer::SurfaceData RenderingServer::make_precompile_surface(RID p_material, uint64_t p_format, PrimitiveType p_primitive, int p_blend_shape_count) const {
+	const int vertex_count = 4;
+	const int index_count = (p_format & ARRAY_FORMAT_INDEX) ? 6 : 0;
+	uint32_t offsets[ARRAY_MAX];
+	uint32_t vertex_size = 0;
+	uint32_t normal_size = 0;
+	uint32_t attrib_size = 0;
+	uint32_t skin_size = 0;
+	mesh_surface_make_offsets_from_format(p_format, vertex_count, index_count, offsets, vertex_size, normal_size, attrib_size, skin_size);
+
+	SurfaceData surface;
+	surface.format = p_format;
+	surface.primitive = p_primitive;
+	surface.material = p_material;
+	surface.vertex_count = vertex_count;
+	surface.vertex_data.resize_initialized((vertex_size + normal_size) * vertex_count);
+	surface.attribute_data.resize_initialized(attrib_size * vertex_count);
+	surface.skin_data.resize_initialized(skin_size * vertex_count);
+	surface.index_count = index_count;
+	surface.index_data.resize_initialized(offsets[ARRAY_INDEX] * index_count);
+	surface.blend_shape_data.resize_initialized((vertex_size + normal_size) * vertex_count * MAX(p_blend_shape_count, 0));
+	return surface;
+}
+
+void RenderingServer::set_pipeline_global_features(const Dictionary &p_features, bool p_lock) {
+	render_forward_clustered_set_pipeline_global_features(p_features, p_lock);
+}
+
+void RenderingServer::set_pipeline_precompile_strict(bool p_strict) {
+	render_forward_clustered_set_pipeline_precompile_strict(p_strict);
+}
+
+int RenderingServer::get_pipeline_compilations_pending() {
+	return render_forward_clustered_get_pipeline_compilations_pending();
+}
+
 Vector<uint8_t> _convert_surface_version_1_to_surface_version_2(uint64_t p_format, Vector<uint8_t> p_vertex_data, uint32_t p_vertex_count, uint32_t p_old_stride, uint32_t p_vertex_size, uint32_t p_normal_size, uint32_t p_position_stride, uint32_t p_normal_tangent_stride) {
 	Vector<uint8_t> new_vertex_data;
 	new_vertex_data.resize(p_vertex_data.size());
@@ -2432,6 +2471,10 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_create_from_surfaces", "surfaces", "blend_shape_count"), &RenderingServer::_mesh_create_from_surfaces, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("mesh_create"), &RenderingServer::mesh_create);
 	ClassDB::bind_method(D_METHOD("set_skip_mesh_pipeline_wait", "skip"), &RenderingServer::set_skip_mesh_pipeline_wait);
+	ClassDB::bind_method(D_METHOD("material_precompile_pipelines", "material", "format", "primitive", "blend_shape_count", "transparent"), &RenderingServer::material_precompile_pipelines);
+	ClassDB::bind_method(D_METHOD("set_pipeline_global_features", "features", "lock"), &RenderingServer::set_pipeline_global_features, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("set_pipeline_precompile_strict", "strict"), &RenderingServer::set_pipeline_precompile_strict);
+	ClassDB::bind_method(D_METHOD("get_pipeline_compilations_pending"), &RenderingServer::get_pipeline_compilations_pending);
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_format_offset", "format", "vertex_count", "array_index"), &RenderingServer::mesh_surface_get_format_offset);
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_format_vertex_stride", "format", "vertex_count"), &RenderingServer::mesh_surface_get_format_vertex_stride);
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_format_normal_tangent_stride", "format", "vertex_count"), &RenderingServer::mesh_surface_get_format_normal_tangent_stride);

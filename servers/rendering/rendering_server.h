@@ -1902,6 +1902,11 @@ public:
 	// the batch dataflow scheduler. See RenderForwardClustered::skip_pipeline_wait
 	// for the full rationale. No-op on any other renderer backend.
 	void set_skip_mesh_pipeline_wait(bool p_skip);
+	virtual void material_precompile_pipelines(RID p_material, uint64_t p_format, PrimitiveType p_primitive, int p_blend_shape_count, bool p_transparent) = 0;
+	SurfaceData make_precompile_surface(RID p_material, uint64_t p_format, PrimitiveType p_primitive, int p_blend_shape_count) const;
+	void set_pipeline_global_features(const Dictionary &p_features, bool p_lock = true);
+	void set_pipeline_precompile_strict(bool p_strict);
+	int get_pipeline_compilations_pending();
 
 #ifdef TOOLS_ENABLED
 	virtual void get_argument_options(const StringName &p_function, int p_idx, List<String> *r_options) const override;

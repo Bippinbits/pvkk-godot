@@ -651,6 +651,16 @@ private:
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};
+	std::atomic<uint32_t> global_pipeline_data_declared_key = 0;
+	std::atomic<bool> global_pipeline_data_locked = false;
+	std::atomic<bool> global_pipeline_data_reset_pending = false;
+	uint32_t global_pipeline_data_reported_key = 0;
+	uint32_t global_pipeline_data_reported_samples = 0;
+	uint32_t msaa_samples_reported_mask = 0;
+
+	GlobalPipelineData _get_effective_global_pipeline_data() const;
+	void _check_global_pipeline_data_lock();
+	static String _global_pipeline_flags_to_string(uint32_t p_key);
 
 	typedef Pair<SceneShaderForwardClustered::ShaderData *, SceneShaderForwardClustered::ShaderData::PipelineKey> ShaderPipelinePair;
 
@@ -844,8 +854,14 @@ public:
 	// until PreloaderStage's separate PipelineWarmup phase forces them for real.
 	static bool skip_pipeline_wait;
 
+	void _mesh_generate_pipelines(RID p_mesh, bool p_background_compilation, bool p_force_transparent);
 	virtual void mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) override;
+	virtual void mesh_precompile_pipelines(const RS::SurfaceData &p_surface, int p_blend_shape_count, bool p_transparent) override;
 	virtual uint32_t get_pipeline_compilations(RS::PipelineSource p_source) override;
+	void set_pipeline_global_features(const Dictionary &p_features, bool p_lock);
+	void set_pipeline_precompile_strict(bool p_strict);
+	uint32_t get_pipeline_compilations_pending();
+	void check_render_msaa_against_declared(uint32_t p_samples);
 
 	/* SHADER LIBRARY */
 

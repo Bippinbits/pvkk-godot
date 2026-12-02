@@ -356,6 +356,16 @@ public:
 		return mesh;
 	}
 
+	virtual void material_precompile_pipelines(RID p_material, uint64_t p_format, PrimitiveType p_primitive, int p_blend_shape_count, bool p_transparent) override {
+		SurfaceData surface = make_precompile_surface(p_material, p_format, p_primitive, p_blend_shape_count);
+		if (Thread::get_caller_id() == server_thread) {
+			command_queue.flush_if_pending();
+			RSG::scene->mesh_precompile_pipelines(surface, p_blend_shape_count, p_transparent);
+		} else {
+			command_queue.push(RSG::scene, &RenderingMethod::mesh_precompile_pipelines, surface, p_blend_shape_count, p_transparent);
+		}
+	}
+
 	FUNC2(mesh_set_blend_shape_count, RID, int)
 
 	FUNCRIDSPLIT(mesh)

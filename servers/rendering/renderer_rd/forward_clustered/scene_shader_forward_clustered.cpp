@@ -325,7 +325,15 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 	}
 }
 
+struct PipelineCompilationFinishedGuard {
+	SceneShaderForwardClustered::ShaderData *shader = nullptr;
+	~PipelineCompilationFinishedGuard() {
+		shader->pipeline_hash_map.mark_compilation_finished();
+	}
+};
+
 void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pipeline_key) {
+	PipelineCompilationFinishedGuard finished_guard{ this };
 #if PRINT_PIPELINE_COMPILATION_KEYS
 	print_line(
 			"HASH:", p_pipeline_key.hash(),
@@ -570,6 +578,7 @@ SceneShaderForwardClustered::ShaderData::ShaderData() :
 		shader_list_element(this) {
 	pipeline_hash_map.set_creation_object_and_function(this, &ShaderData::_create_pipeline);
 	pipeline_hash_map.set_compilations(SceneShaderForwardClustered::singleton->pipeline_compilations, &SceneShaderForwardClustered::singleton_mutex);
+	pipeline_hash_map.set_report_function(&SceneShaderForwardClustered::_report_pipeline_compile);
 }
 
 SceneShaderForwardClustered::ShaderData::~ShaderData() {
@@ -1041,6 +1050,57 @@ bool SceneShaderForwardClustered::is_advanced_shader_group_enabled(bool p_multiv
 		return shader.is_group_enabled(SHADER_GROUP_ADVANCED_MULTIVIEW);
 	} else {
 		return shader.is_group_enabled(SHADER_GROUP_ADVANCED);
+	}
+}
+
+thread_local uint64_t SceneShaderForwardClustered::report_surface_format = 0;
+thread_local bool SceneShaderForwardClustered::report_surface_instanced = false;
+
+static String _late_compile_shader_name(SceneShaderForwardClustered::ShaderData *p_shader, bool p_is_default) {
+	if (!p_shader->path.is_empty()) {
+		return p_shader->path;
+	}
+	if (p_is_default) {
+		return "<default material>";
+	}
+	int from = p_shader->code.find("render_mode");
+	if (from >= 0) {
+		int to = p_shader->code.find(";", from);
+		if (to > from) {
+			return vformat("<generated #%x> ", uint32_t(p_shader->code.hash())) + p_shader->code.substr(from, to - from);
+		}
+	}
+	return vformat("<generated> code#%x [%s]", p_shader->code.hash(), p_shader->code.substr(0, 160).replace("\n", " ").replace("\t", " "));
+}
+
+void SceneShaderForwardClustered::_report_pipeline_compile(ShaderData *p_shader, const ShaderData::PipelineKey &p_key, RS::PipelineSource p_source) {
+	SceneShaderForwardClustered *ss = singleton;
+	if (ss == nullptr || !ss->late_compile_stats.strict.load() || !p_key.ubershader) {
+		return;
+	}
+	if (p_source != RS::PIPELINE_SOURCE_MESH && p_source != RS::PIPELINE_SOURCE_SURFACE && p_source != RS::PIPELINE_SOURCE_DRAW) {
+		return;
+	}
+	static const char *source_names[RS::PIPELINE_SOURCE_MAX] = { "canvas", "mesh", "surface", "draw", "specialization" };
+	String name = _late_compile_shader_name(p_shader, p_shader == ss->default_material_shader_ptr);
+	bool first = false;
+	{
+		MutexLock lock(ss->late_compile_stats.mutex);
+		uint64_t id = p_key.hash() ^ (uint64_t(uintptr_t(p_shader)) << 20);
+		if (!ss->late_compile_stats.reported.has(id)) {
+			ss->late_compile_stats.reported.insert(id);
+			first = true;
+		}
+	}
+	if (!first) {
+		return;
+	}
+	const bool forced_alpha = (p_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_TRANSPARENT) && p_shader->is_valid() && !p_shader->uses_alpha_pass();
+	String msg = vformat("Pipeline compiled after precompile (source=%s, pass=%d, flags=%d, fb=%d, vf=%d, prim=%d, surface_format=%d, instanced=%s, forced_alpha=%s): %s", source_names[p_source], int(p_key.version), int(p_key.color_pass_flags), int64_t(p_key.framebuffer_format_id), int64_t(p_key.vertex_format_id), int(p_key.primitive_type), int64_t(report_surface_format), report_surface_instanced ? "yes" : "no", forced_alpha ? "yes" : "no", name);
+	if (p_source == RS::PIPELINE_SOURCE_MESH) {
+		WARN_PRINT(msg);
+	} else {
+		ERR_PRINT(msg);
 	}
 }
 
