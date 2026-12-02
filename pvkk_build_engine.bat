@@ -4,13 +4,22 @@ rem (editor, template_debug, template_release: MSVC, x86_64, debug_symbols=yes, 
 rem SDK is available) and copies the results into the game repo's engine\ folder under the names
 rem engine\update_engine.py uses. The Linux and macOS editors stay as CI built them.
 rem
-rem Usage:  pvkk_build_engine.bat [pvkk repo folder]
+rem Usage:  pvkk_build_engine.bat [mode: all, release or debug] [pvkk repo folder]
+rem         all      (default) release + debug
+rem         release  editor, template_debug, template_release; copied into engine\
+rem         debug    debug editor only (dev_build=yes, unoptimised: fast to compile, slow to run).
+rem                  Stays in bin\godot.windows.editor.dev.x86_64.exe, engine\ is not touched.
 rem         default folder: the pvkk checkout next to this one (C:\dev\pvkk for C:\dev\pvkk-godot)
 rem
-rem Nothing in engine\ changes unless all three builds succeed. Commit and the Sentry symbol
-rem upload stay manual.
+rem Nothing in engine\ changes unless all three release builds succeed. Commit and the Sentry
+rem symbol upload stay manual.
 
 setlocal EnableExtensions
+
+set "MODE=all"
+for %%M in (all release debug) do if /i "%~1"=="%%M" set "MODE=%%M"
+rem shift /1 leaves arg 0 (this script's path) alone; GODOT_DIR below needs it
+if /i "%~1"=="%MODE%" shift /1
 
 set "GODOT_DIR=%~dp0"
 if "%GODOT_DIR:~-1%"=="\" set "GODOT_DIR=%GODOT_DIR:~0,-1%"
@@ -34,6 +43,7 @@ if errorlevel 1 (
 pushd "%GODOT_DIR%"
 echo Godot source: %GODOT_DIR%
 echo Game engine:  %ENGINE_DIR%
+echo Mode:         %MODE%
 
 rem --- D3D12 SDK: CI fetches it and builds without D3D12 if that fails. Fetch only when missing.
 set "D3D12=no"
@@ -45,6 +55,8 @@ if "%D3D12%"=="no" (
 	if not errorlevel 1 set "D3D12=yes"
 )
 if "%D3D12%"=="no" echo D3D12 deps unavailable: building with d3d12=no, as CI does when the fetch fails.
+
+if /i "%MODE%"=="debug" goto :debug
 
 rem --- Build: the same three Windows targets and flags as the CI matrix.
 for %%T in (editor template_debug template_release) do (
@@ -102,7 +114,22 @@ if errorlevel 1 (
 )
 
 echo.
-echo Done. engine\ now holds this local Windows build. Review with: git -C "%PVKK_DIR%" status engine
+echo Release done. engine\ now holds this local Windows build. Review with: git -C "%PVKK_DIR%" status engine
+if /i "%MODE%"=="release" goto :done
+
+:debug
+rem --- Debug editor: own .dev suffix and object files, so it never clobbers the release builds.
+echo.
+echo === scons platform=windows target=editor dev_build=yes arch=x86_64 d3d12=%D3D12% ===
+call scons platform=windows target=editor dev_build=yes arch=x86_64 d3d12=%D3D12%
+if errorlevel 1 (
+	echo Build of the debug editor failed.
+	goto :fail
+)
+call :check "%BIN%\godot.windows.editor.dev.x86_64.exe" || goto :fail
+echo Debug done: %BIN%\godot.windows.editor.dev.x86_64.exe
+
+:done
 popd
 endlocal
 exit /b 0
