@@ -291,6 +291,7 @@ Error AudioDriverWASAPI::audio_device_init(AudioDeviceWASAPI *p_device, bool p_i
 	if (p_no_audio_client_3) {
 		using_audio_client_3 = false;
 	}
+	const bool use_event = !p_input && !legacy_polling && !render_event_failed;
 
 	if (using_audio_client_3) {
 		hr = output_device->Activate(IID_IAudioClient3, CLSCTX_ALL, nullptr, (void **)&p_device->audio_client);
@@ -389,7 +390,16 @@ Error AudioDriverWASAPI::audio_device_init(AudioDeviceWASAPI *p_device, bool p_i
 			pwfex->nSamplesPerSec = mix_rate;
 			pwfex->nAvgBytesPerSec = pwfex->nSamplesPerSec * pwfex->nChannels * (pwfex->wBitsPerSample / 8);
 		}
+		if (use_event) {
+			streamflags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+		}
 		hr = p_device->audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, streamflags, p_input ? REFTIMES_PER_SEC : 0, 0, pwfex, nullptr);
+		if (hr != S_OK && use_event) {
+			print_verbose("WASAPI: Event-driven Initialize failed with error 0x" + String::num_uint64(hr, 16) + ", falling back to polling.");
+			render_event_failed = true;
+			CoTaskMemFree(pwfex);
+			return audio_device_init(p_device, p_input, p_reinit, true);
+		}
 
 		if (p_reinit) {
 			// In case we're trying to re-initialize the device, prevent throwing this error on the console,
@@ -460,7 +470,7 @@ Error AudioDriverWASAPI::audio_device_init(AudioDeviceWASAPI *p_device, bool p_i
 		print_verbose("WASAPI: selected a period frame size of " + itos(period_frames));
 		buffer_frames = period_frames;
 
-		hr = device_audio_client_3->InitializeSharedAudioStream(0, period_frames, pwfex, nullptr);
+		hr = device_audio_client_3->InitializeSharedAudioStream(use_event ? AUDCLNT_STREAMFLAGS_EVENTCALLBACK : 0, period_frames, pwfex, nullptr);
 		if (hr != S_OK) {
 			print_verbose("WASAPI: InitializeSharedAudioStream failed with error 0x" + String::num_uint64(hr, 16) + ", falling back to IAudioClient.");
 			CoTaskMemFree(pwfex);
@@ -478,6 +488,31 @@ Error AudioDriverWASAPI::audio_device_init(AudioDeviceWASAPI *p_device, bool p_i
 				return audio_device_init(p_device, p_input, p_reinit, true);
 			}
 		}
+	}
+
+	if (!p_input) {
+		render_event_active = false;
+	}
+	if (use_event) {
+		if (render_event == nullptr) {
+			render_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		}
+		hr = render_event ? p_device->audio_client->SetEventHandle(render_event) : E_FAIL;
+		if (hr != S_OK) {
+			print_verbose("WASAPI: SetEventHandle failed with error 0x" + String::num_uint64(hr, 16) + ", falling back to polling.");
+			render_event_failed = true;
+			CoTaskMemFree(pwfex);
+			return audio_device_init(p_device, p_input, p_reinit, p_no_audio_client_3);
+		}
+		render_event_active = true;
+	}
+
+	if (!p_input && timing_stats) {
+		UINT32 device_buffer_frames = 0;
+		p_device->audio_client->GetBufferSize(&device_buffer_frames);
+		print_line(vformat("WASAPI timing: client %s, device buffer %d frames, mix block %d frames, mix rate %d, %s",
+				using_audio_client_3 ? "IAudioClient3" : "IAudioClient", device_buffer_frames, buffer_frames, mix_rate,
+				use_event ? "event-driven" : "polling"));
 	}
 
 	if (p_input) {
@@ -593,6 +628,13 @@ Error AudioDriverWASAPI::init() {
 	mix_rate = _get_configured_mix_rate();
 
 	target_latency_ms = Engine::get_singleton()->get_audio_output_latency();
+
+	auto env_on = [](const char *p_name) {
+		String v = OS::get_singleton()->get_environment(p_name);
+		return !v.is_empty() && v != "0";
+	};
+	timing_stats = env_on("PVKK_AUDIO_STATS");
+	legacy_polling = env_on("PVKK_AUDIO_LEGACY");
 
 	exit_thread.clear();
 
@@ -743,12 +785,67 @@ void AudioDriverWASAPI::thread_func(void *p_udata) {
 	uint32_t avail_frames = 0;
 	uint32_t write_ofs = 0;
 
+	typedef HANDLE(WINAPI * AvSetMmThreadCharacteristicsWPtr)(LPCWSTR, LPDWORD);
+	typedef BOOL(WINAPI * AvRevertMmThreadCharacteristicsPtr)(HANDLE);
+	HMODULE avrt = nullptr;
+	HANDLE mmcss_task = nullptr;
+	if (!ad->legacy_polling) {
+		avrt = LoadLibraryW(L"avrt.dll");
+		AvSetMmThreadCharacteristicsWPtr set_characteristics = avrt ? (AvSetMmThreadCharacteristicsWPtr)(void *)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : nullptr;
+		DWORD task_index = 0;
+		mmcss_task = set_characteristics ? set_characteristics(L"Pro Audio", &task_index) : nullptr;
+		if (mmcss_task == nullptr) {
+			print_verbose(vformat("WASAPI: Couldn't register the audio thread with MMCSS (error %d).", (int)GetLastError()));
+		} else if (ad->timing_stats) {
+			print_line("WASAPI timing: audio thread registered with MMCSS Pro Audio");
+		}
+	}
+
+	const uint64_t stats_start = OS::get_singleton()->get_ticks_usec();
+	uint64_t last_iteration = stats_start;
+	uint64_t window_start = stats_start;
+	uint64_t max_gap = 0;
+	uint64_t max_lock_wait = 0;
+	uint64_t max_mix = 0;
+	uint64_t since_write_gap = 0;
+	uint64_t since_write_lock_wait = 0;
+	uint64_t last_mix = 0;
+	uint32_t min_padding = UINT32_MAX;
+	int starves = 0;
+	int windows = 0;
+	uint64_t total_starves = 0;
+	bool primed = false;
+
 	while (!ad->exit_thread.is_set()) {
 		uint32_t read_frames = 0;
 		uint32_t written_frames = 0;
 
+		if (ad->timing_stats) {
+			uint64_t now = OS::get_singleton()->get_ticks_usec();
+			uint64_t gap = now - last_iteration;
+			last_iteration = now;
+			max_gap = MAX(max_gap, gap);
+			since_write_gap = MAX(since_write_gap, gap);
+			if (now - window_start >= 1000000) {
+				windows++;
+				if (starves > 0 || windows % 10 == 0) {
+					print_line(vformat("WASAPI timing: %.1fs starves %d (total %d), min padding %d frames, max loop gap %d us, max lock wait %d us, max mix %d us",
+							(now - stats_start) / 1000000.0, starves, (int64_t)total_starves, min_padding == UINT32_MAX ? -1 : (int)min_padding,
+							(int64_t)max_gap, (int64_t)max_lock_wait, (int64_t)max_mix));
+				}
+				window_start = now;
+				starves = 0;
+				min_padding = UINT32_MAX;
+				max_gap = 0;
+				max_lock_wait = 0;
+				max_mix = 0;
+			}
+		}
+
 		if (avail_frames == 0) {
+			uint64_t t0 = ad->timing_stats ? OS::get_singleton()->get_ticks_usec() : 0;
 			ad->lock();
+			uint64_t t1 = ad->timing_stats ? OS::get_singleton()->get_ticks_usec() : 0;
 			ad->start_counting_ticks();
 
 			if (ad->audio_output.active.is_set()) {
@@ -764,9 +861,22 @@ void AudioDriverWASAPI::thread_func(void *p_udata) {
 
 			ad->stop_counting_ticks();
 			ad->unlock();
+			if (ad->timing_stats) {
+				uint64_t t2 = OS::get_singleton()->get_ticks_usec();
+				since_write_lock_wait = MAX(since_write_lock_wait, t1 - t0);
+				last_mix = t2 - t1;
+				max_lock_wait = MAX(max_lock_wait, t1 - t0);
+				max_mix = MAX(max_mix, last_mix);
+			}
 		}
 
+		uint64_t lock_start = ad->timing_stats ? OS::get_singleton()->get_ticks_usec() : 0;
 		ad->lock();
+		if (ad->timing_stats) {
+			uint64_t wait = OS::get_singleton()->get_ticks_usec() - lock_start;
+			max_lock_wait = MAX(max_lock_wait, wait);
+			since_write_lock_wait = MAX(since_write_lock_wait, wait);
+		}
 		ad->start_counting_ticks();
 
 		if (avail_frames > 0 && ad->audio_output.audio_client) {
@@ -778,6 +888,17 @@ void AudioDriverWASAPI::thread_func(void *p_udata) {
 				ERR_PRINT("WASAPI: GetBufferSize error");
 			}
 			hr = ad->audio_output.audio_client->GetCurrentPadding(&cur_frames);
+			if (hr == S_OK && ad->timing_stats && primed && ad->audio_output.active.is_set()) {
+				min_padding = MIN(min_padding, cur_frames);
+				if (cur_frames == 0) {
+					starves++;
+					total_starves++;
+					if (total_starves <= 200) {
+						print_line(vformat("WASAPI timing: starve at %.3fs, since last write: max loop gap %d us, max lock wait %d us, last mix %d us",
+								(OS::get_singleton()->get_ticks_usec() - stats_start) / 1000000.0, (int64_t)since_write_gap, (int64_t)since_write_lock_wait, (int64_t)last_mix));
+					}
+				}
+			}
 			if (hr == S_OK) {
 				// Check how much frames are available on the WASAPI buffer
 				UINT32 write_frames = MIN(buffer_size - cur_frames, avail_frames);
@@ -823,6 +944,9 @@ void AudioDriverWASAPI::thread_func(void *p_udata) {
 
 						avail_frames -= write_frames;
 						written_frames += write_frames;
+						primed = true;
+						since_write_gap = 0;
+						since_write_lock_wait = 0;
 					} else if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
 						// output_device is not valid anymore, reopen it
 
@@ -972,8 +1096,22 @@ void AudioDriverWASAPI::thread_func(void *p_udata) {
 
 		// Let the thread rest a while if we haven't read or write anything
 		if (written_frames == 0 && read_frames == 0) {
-			OS::get_singleton()->delay_usec(1000);
+			if (ad->render_event_active && ad->audio_output.active.is_set()) {
+				WaitForSingleObject(ad->render_event, 20);
+			} else {
+				OS::get_singleton()->delay_usec(1000);
+			}
 		}
+	}
+
+	if (mmcss_task != nullptr) {
+		AvRevertMmThreadCharacteristicsPtr revert_characteristics = (AvRevertMmThreadCharacteristicsPtr)(void *)GetProcAddress(avrt, "AvRevertMmThreadCharacteristics");
+		if (revert_characteristics) {
+			revert_characteristics(mmcss_task);
+		}
+	}
+	if (avrt != nullptr) {
+		FreeLibrary(avrt);
 	}
 	CoUninitialize();
 }
@@ -1005,6 +1143,11 @@ void AudioDriverWASAPI::finish() {
 
 	finish_input_device();
 	finish_output_device();
+
+	if (render_event != nullptr) {
+		CloseHandle(render_event);
+		render_event = nullptr;
+	}
 }
 
 Error AudioDriverWASAPI::input_start() {
