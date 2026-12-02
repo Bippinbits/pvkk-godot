@@ -243,6 +243,7 @@ static bool init_fullscreen = false;
 static bool init_maximized = false;
 static bool init_windowed = false;
 static bool init_always_on_top = false;
+static bool init_quiet_window = false; // PATCH: quiet-window
 static bool init_use_custom_pos = false;
 static bool init_use_custom_screen = false;
 static Vector2 init_custom_pos;
@@ -630,6 +631,7 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("-m, --maximized", "Request a maximized window.\n");
 	print_help_option("-w, --windowed", "Request windowed mode.\n");
 	print_help_option("-t, --always-on-top", "Request an always-on-top window.\n");
+	print_help_option("--quiet-window", "Create the window without focus or activation; with --position off every screen it stays off-screen.\n"); // PATCH: quiet-window
 	print_help_option("--resolution <W>x<H>", "Request window resolution.\n");
 	print_help_option("--position <X>,<Y>", "Request window position.\n");
 	print_help_option("--screen <N>", "Request window screen.\n");
@@ -1408,6 +1410,8 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else if (arg == "-t" || arg == "--always-on-top") { // force always-on-top window
 
 			init_always_on_top = true;
+		} else if (arg == "--quiet-window") { // PATCH: quiet-window
+			init_quiet_window = true;
 		} else if (arg == "--resolution") { // force resolution
 
 			if (N) {
@@ -2697,6 +2701,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			window_flags |= DisplayServer::WINDOW_FLAG_SHARP_CORNERS_BIT;
 		}
 		window_mode = (DisplayServer::WindowMode)(GLOBAL_GET("display/window/size/mode").operator int());
+		if (init_windowed || init_quiet_window) { // PATCH: quiet-window
+			window_mode = DisplayServer::WINDOW_MODE_WINDOWED;
+		}
 		int initial_position_type = GLOBAL_GET("display/window/size/initial_position_type").operator int();
 		if (initial_position_type == Window::WINDOW_INITIAL_POSITION_ABSOLUTE) { // Absolute.
 			if (!init_use_custom_pos) {
@@ -3283,6 +3290,11 @@ Error Main::setup2(bool p_show_boot_logo) {
 			}
 		}
 		DisplayServer::accessibility_set_mode(accessibility_mode);
+
+		if (init_quiet_window) { // PATCH: quiet-window
+			window_mode = DisplayServer::WINDOW_MODE_WINDOWED;
+			window_flags |= DisplayServer::WINDOW_FLAG_NO_FOCUS_BIT;
+		}
 
 		// rendering_driver now held in static global String in main and initialized in setup()
 		Error err;

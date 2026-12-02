@@ -6550,7 +6550,8 @@ Error DisplayServerWindows::_create_window(WindowID p_window_id, WindowMode p_mo
 		} else {
 			Rect2i srect = screen_get_usable_rect(rq_screen);
 			Point2i wpos = p_rect.position;
-			if (srect != Rect2i()) {
+			bool keep_offscreen = p_window_id == MAIN_WINDOW_ID && (p_flags & WINDOW_FLAG_NO_FOCUS_BIT) && get_screen_from_rect(p_rect) < 0; // PATCH: quiet-window
+			if (srect != Rect2i() && !keep_offscreen) {
 				wpos = wpos.clamp(srect.position, srect.position + srect.size - p_rect.size / 3);
 			}
 
