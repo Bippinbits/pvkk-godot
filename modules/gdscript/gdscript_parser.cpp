@@ -1712,7 +1712,9 @@ bool GDScriptParser::parse_function_signature(FunctionNode *p_function, SuiteNod
 	}
 
 	pop_multiline();
-	consume(GDScriptTokenizer::Token::PARENTHESIS_CLOSE, vformat(R"*(Expected closing ")" after %s parameters.)*", p_type));
+	if (!match(GDScriptTokenizer::Token::PARENTHESIS_CLOSE)) {
+		push_error(vformat(R"*(Expected closing ")" after %s parameters.)*", p_type));
+	}
 
 	if (match(GDScriptTokenizer::Token::FORWARD_ARROW)) {
 		make_completion_context(COMPLETION_TYPE_NAME_OR_VOID, p_function);
@@ -1927,7 +1929,10 @@ GDScriptParser::SuiteNode *GDScriptParser::parse_suite(const String &p_context, 
 	}
 
 	if (multiline) {
-		if (!consume(GDScriptTokenizer::Token::INDENT, vformat(R"(Expected indented block after %s.)", p_context))) {
+		// The messages here and in the rest of the parser's hot paths are only formatted on error:
+		// vformat() on every block of every script loaded was a noticeable part of loading time.
+		if (!match(GDScriptTokenizer::Token::INDENT)) {
+			push_error(vformat(R"(Expected indented block after %s.)", p_context));
 			current_suite = suite->parent_block;
 			complete_extents(suite);
 			return suite;
@@ -1987,13 +1992,17 @@ GDScriptParser::SuiteNode *GDScriptParser::parse_suite(const String &p_context, 
 
 	if (multiline) {
 		if (!lambda_ended) {
-			consume(GDScriptTokenizer::Token::DEDENT, vformat(R"(Missing unindent at the end of %s.)", p_context));
+			if (!match(GDScriptTokenizer::Token::DEDENT)) {
+				push_error(vformat(R"(Missing unindent at the end of %s.)", p_context));
+			}
 
 		} else {
 			match(GDScriptTokenizer::Token::DEDENT);
 		}
 	} else if (previous.type == GDScriptTokenizer::Token::SEMICOLON) {
-		consume(GDScriptTokenizer::Token::NEWLINE, vformat(R"(Expected newline after ";" at the end of %s.)", p_context));
+		if (!match(GDScriptTokenizer::Token::NEWLINE)) {
+			push_error(vformat(R"(Expected newline after ";" at the end of %s.)", p_context));
+		}
 	}
 
 	if (p_for_lambda) {
@@ -2342,9 +2351,13 @@ GDScriptParser::IfNode *GDScriptParser::parse_if(const String &p_token) {
 		push_error(vformat(R"(Expected conditional expression after "%s".)", p_token));
 	}
 
-	consume(GDScriptTokenizer::Token::COLON, vformat(R"(Expected ":" after "%s" condition.)", p_token));
+	if (!match(GDScriptTokenizer::Token::COLON)) {
+		push_error(vformat(R"(Expected ":" after "%s" condition.)", p_token));
+	}
 
-	n_if->true_block = parse_suite(vformat(R"("%s" block)", p_token));
+	static const String if_block = R"("if" block)";
+	static const String elif_block = R"("elif" block)";
+	n_if->true_block = parse_suite(p_token == "elif" ? elif_block : if_block);
 	n_if->true_block->parent_if = n_if;
 
 	if (n_if->true_block->has_continue) {

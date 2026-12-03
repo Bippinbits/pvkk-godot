@@ -5782,6 +5782,22 @@ bool GDScriptAnalyzer::get_function_signature(GDScriptParser::Node *p_source, bo
 		}
 	}
 
+	if (p_base_type.kind == GDScriptParser::DataType::BUILTIN && p_base_type.builtin_type != Variant::OBJECT) {
+		// Look the method up directly: building the type's whole method list (what get_method_list()
+		// below does for builtin types) for every call on a builtin value was a noticeable part of
+		// loading time.
+		if (!Variant::has_builtin_method(p_base_type.builtin_type, p_function)) {
+			return false;
+		}
+		const MethodInfo info = Variant::get_builtin_method_info(p_base_type.builtin_type, p_function);
+		function_signature_from_info(info, r_return_type, r_par_types, r_default_arg_count, r_method_flags);
+		// Cannot use non-const methods on enums.
+		if (!r_method_flags.has_flag(METHOD_FLAG_STATIC) && was_enum && !(info.flags & METHOD_FLAG_CONST)) {
+			push_error(vformat(R"*(Cannot call non-const Dictionary function "%s()" on enum "%s".)*", p_function, p_base_type.enum_type), p_source);
+		}
+		return true;
+	}
+
 	if (p_base_type.kind == GDScriptParser::DataType::BUILTIN) {
 		// Construct a base type to get methods.
 		Callable::CallError err;

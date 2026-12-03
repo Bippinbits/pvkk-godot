@@ -85,6 +85,22 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
 	return token_len;
 }
 
+// Every token's literal starts out as its name. The names are built into Variants once: copying one
+// only adds a reference, where building it from the name allocated a String for every token of every
+// script loaded.
+static const Variant &_get_token_name_variant(GDScriptTokenizer::Token::Type p_type) {
+	struct TokenNames {
+		Variant names[GDScriptTokenizer::Token::TK_MAX];
+		TokenNames() {
+			for (int i = 0; i < GDScriptTokenizer::Token::TK_MAX; i++) {
+				names[i] = GDScriptTokenizer::Token(GDScriptTokenizer::Token::Type(i)).get_name();
+			}
+		}
+	};
+	static const TokenNames token_names; // Thread-safe initialization; scripts load on several threads.
+	return token_names.names[p_type];
+}
+
 GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t *p_buffer) {
 	Token token;
 	const uint8_t *b = p_buffer;
@@ -99,7 +115,11 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t
 	token.start_line = decode_uint32(b);
 	token.end_line = token.start_line;
 
-	token.literal = token.get_name();
+	if (likely(token.type < Token::TK_MAX)) {
+		token.literal = _get_token_name_variant(token.type);
+	} else {
+		token.literal = token.get_name(); // Reports the bad type; the caller rejects the token.
+	}
 	if (token.type == Token::CONST_NAN) {
 		token.literal = String("NAN"); // Special case since name and notation are different.
 	}
