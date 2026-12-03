@@ -2247,9 +2247,14 @@ void MaterialStorage::_update_queued_materials() {
 		}
 	}
 
+	SelfList<Material>::List deferred;
 	while (SelfList<Material> *E = copy.first()) {
 		Material *material = E->self();
 		copy.remove(E);
+		if (material->data && !material->data->is_ready_for_update()) {
+			deferred.add(E);
+			continue;
+		}
 		bool uniforms_changed = false;
 
 		if (material->data) {
@@ -2261,6 +2266,14 @@ void MaterialStorage::_update_queued_materials() {
 		if (uniforms_changed) {
 			//some implementations such as 3D renderer cache the material uniform set, so update is required
 			material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MATERIAL);
+		}
+	}
+
+	if (deferred.first()) {
+		MutexLock lock(material_update_list_mutex);
+		while (SelfList<Material> *E = deferred.first()) {
+			deferred.remove(E);
+			material_update_list.add(E);
 		}
 	}
 }

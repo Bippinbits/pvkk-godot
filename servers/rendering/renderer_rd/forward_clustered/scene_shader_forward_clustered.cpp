@@ -565,6 +565,14 @@ uint64_t SceneShaderForwardClustered::ShaderData::get_vertex_input_mask(Pipeline
 	return input_mask;
 }
 
+bool SceneShaderForwardClustered::ShaderData::is_compiled() const {
+	if (!version.is_valid()) {
+		return true;
+	}
+	ERR_FAIL_NULL_V(SceneShaderForwardClustered::singleton, true);
+	return SceneShaderForwardClustered::singleton->shader.version_is_compiled(version);
+}
+
 bool SceneShaderForwardClustered::ShaderData::is_valid() const {
 	if (version.is_valid()) {
 		ERR_FAIL_NULL_V(SceneShaderForwardClustered::singleton, false);
@@ -603,6 +611,10 @@ void SceneShaderForwardClustered::MaterialData::set_render_priority(int p_priori
 
 void SceneShaderForwardClustered::MaterialData::set_next_pass(RID p_pass) {
 	next_pass = p_pass;
+}
+
+bool SceneShaderForwardClustered::MaterialData::is_ready_for_update() const {
+	return !RenderForwardClustered::skip_pipeline_wait || shader_data == nullptr || shader_data->is_compiled();
 }
 
 bool SceneShaderForwardClustered::MaterialData::update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty) {

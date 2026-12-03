@@ -861,6 +861,7 @@ public:
 	void set_pipeline_global_features(const Dictionary &p_features, bool p_lock);
 	void set_pipeline_precompile_strict(bool p_strict);
 	uint32_t get_pipeline_compilations_pending();
+	bool material_is_shader_compiled(RID p_material);
 	void check_render_msaa_against_declared(uint32_t p_samples);
 
 	/* SHADER LIBRARY */

@@ -211,6 +211,7 @@ public:
 	}
 
 	bool version_is_valid(RID p_version);
+	bool version_is_compiled(RID p_version);
 
 	bool version_free(RID p_version);
 

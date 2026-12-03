@@ -44,6 +44,7 @@ void render_forward_clustered_set_skip_pipeline_wait(bool p_skip);
 void render_forward_clustered_set_pipeline_global_features(const Dictionary &p_features, bool p_lock);
 void render_forward_clustered_set_pipeline_precompile_strict(bool p_strict);
 int render_forward_clustered_get_pipeline_compilations_pending();
+bool render_forward_clustered_material_is_shader_compiled(RID p_material);
 
 RenderingServer *RenderingServer::singleton = nullptr;
 RenderingServer *(*RenderingServer::create_func)() = nullptr;
@@ -2180,6 +2181,10 @@ void RenderingServer::set_pipeline_precompile_strict(bool p_strict) {
 	render_forward_clustered_set_pipeline_precompile_strict(p_strict);
 }
 
+bool RenderingServer::material_is_shader_compiled(RID p_material) {
+	return render_forward_clustered_material_is_shader_compiled(p_material);
+}
+
 int RenderingServer::get_pipeline_compilations_pending() {
 	return render_forward_clustered_get_pipeline_compilations_pending();
 }
@@ -2475,6 +2480,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_pipeline_global_features", "features", "lock"), &RenderingServer::set_pipeline_global_features, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("set_pipeline_precompile_strict", "strict"), &RenderingServer::set_pipeline_precompile_strict);
 	ClassDB::bind_method(D_METHOD("get_pipeline_compilations_pending"), &RenderingServer::get_pipeline_compilations_pending);
+	ClassDB::bind_method(D_METHOD("material_is_shader_compiled", "material"), &RenderingServer::material_is_shader_compiled);
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_format_offset", "format", "vertex_count", "array_index"), &RenderingServer::mesh_surface_get_format_offset);
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_format_vertex_stride", "format", "vertex_count"), &RenderingServer::mesh_surface_get_format_vertex_stride);
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_format_normal_tangent_stride", "format", "vertex_count"), &RenderingServer::mesh_surface_get_format_normal_tangent_stride);

@@ -5074,6 +5074,20 @@ void render_forward_clustered_set_pipeline_precompile_strict(bool p_strict) {
 	}
 }
 
+bool RenderForwardClustered::material_is_shader_compiled(RID p_material) {
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	SceneShaderForwardClustered::MaterialData *material = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(p_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (material == nullptr || material->shader_data == nullptr) {
+		return true;
+	}
+	return material->shader_data->is_compiled();
+}
+
+bool render_forward_clustered_material_is_shader_compiled(RID p_material) {
+	RenderForwardClustered *rfc = RenderForwardClustered::get_singleton();
+	return rfc == nullptr || rfc->material_is_shader_compiled(p_material);
+}
+
 int render_forward_clustered_get_pipeline_compilations_pending() {
 	RenderForwardClustered *rfc = RenderForwardClustered::get_singleton();
 	return rfc == nullptr ? 0 : int(rfc->get_pipeline_compilations_pending());
