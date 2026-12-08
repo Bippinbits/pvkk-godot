@@ -2427,6 +2427,87 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 	bool is_initializer = p_func && !p_for_lambda && p_func->identifier->name == GDScriptLanguage::get_singleton()->strings._init;
 	bool is_implicit_ready = !p_func && p_for_ready;
 
+	// Members whose value after `@implicit_new()` is a constant the instance can be given
+	// before it runs (GDScript::implicit_member_values): their default and initializer are not
+	// compiled into it. Only value types: an Array, Dictionary, packed array or object must be
+	// made for each instance. Only members declared before the first initializer that runs
+	// code (calls, other members): that code could read a later member, which must still hold
+	// its type's default then.
+	HashSet<StringName> preset_members;
+	if (!p_for_lambda && is_implicit_initializer) {
+		codegen.script->implicit_member_indices.clear();
+		codegen.script->implicit_member_values.clear();
+		for (const GDScriptParser::ClassNode::Member &member : p_class->members) {
+			if (member.type != GDScriptParser::ClassNode::Member::VARIABLE) {
+				continue;
+			}
+			const GDScriptParser::VariableNode *field = member.variable;
+			if (field->is_static || field->onready) {
+				continue;
+			}
+			if (field->initializer && !field->initializer->is_constant) {
+				break;
+			}
+			GDScriptDataType field_type = _gdtype_from_datatype(field->get_datatype(), codegen.script);
+			Variant value;
+			if (field->initializer) {
+				if (field->use_conversion_assign) {
+					continue;
+				}
+				value = field->initializer->reduced_value;
+				if (field_type.has_type() && (field_type.kind != GDScriptDataType::BUILTIN || value.get_type() != field_type.builtin_type)) {
+					continue;
+				}
+			} else {
+				if (!field_type.has_type() || field_type.kind != GDScriptDataType::BUILTIN) {
+					continue;
+				}
+				Callable::CallError ce;
+				Variant::construct(field_type.builtin_type, value, nullptr, 0, ce);
+				if (ce.error != Callable::CallError::CALL_OK) {
+					continue;
+				}
+			}
+			bool value_type = false;
+			switch (value.get_type()) {
+				case Variant::NIL:
+				case Variant::BOOL:
+				case Variant::INT:
+				case Variant::FLOAT:
+				case Variant::STRING:
+				case Variant::VECTOR2:
+				case Variant::VECTOR2I:
+				case Variant::RECT2:
+				case Variant::RECT2I:
+				case Variant::VECTOR3:
+				case Variant::VECTOR3I:
+				case Variant::TRANSFORM2D:
+				case Variant::VECTOR4:
+				case Variant::VECTOR4I:
+				case Variant::PLANE:
+				case Variant::QUATERNION:
+				case Variant::AABB:
+				case Variant::BASIS:
+				case Variant::TRANSFORM3D:
+				case Variant::PROJECTION:
+				case Variant::COLOR:
+				case Variant::STRING_NAME:
+				case Variant::NODE_PATH:
+				case Variant::RID:
+					value_type = true;
+					break;
+				default:
+					break;
+			}
+			if (!value_type || (value.get_type() == Variant::NIL && !field->initializer)) {
+				continue;
+			}
+			preset_members.insert(field->identifier->name);
+			codegen.script->implicit_member_indices.push_back(codegen.script->member_indices[field->identifier->name].index);
+			codegen.script->implicit_member_values.push_back(value);
+		}
+	}
+
 	if (!p_for_lambda && is_implicit_initializer) {
 		// Initialize the default values for typed variables before anything.
 		// This avoids crashes if they are accessed with validated calls before being properly initialized.
@@ -2437,7 +2518,7 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 			}
 
 			const GDScriptParser::VariableNode *field = member.variable;
-			if (field->is_static) {
+			if (field->is_static || preset_members.has(field->identifier->name)) {
 				continue;
 			}
 
@@ -2473,6 +2554,9 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 
 			if (field->onready != is_implicit_ready) {
 				// Only initialize in `@implicit_ready()`.
+				continue;
+			}
+			if (is_implicit_initializer && preset_members.has(field->identifier->name)) {
 				continue;
 			}
 
@@ -2814,6 +2898,8 @@ Error GDScriptCompiler::_prepare_compilation(GDScript *p_script, const GDScriptP
 
 	p_script->member_functions.clear();
 	p_script->member_indices.clear();
+	p_script->implicit_member_indices.clear();
+	p_script->implicit_member_values.clear();
 	p_script->static_variables_indices.clear();
 	p_script->static_variables.clear();
 	p_script->_signals.clear();

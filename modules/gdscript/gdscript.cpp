@@ -142,6 +142,12 @@ void GDScript::_super_implicit_constructor(GDScript *p_script, GDScriptInstance 
 	}
 	ERR_FAIL_NULL(p_script->implicit_initializer);
 	if (likely(p_script->valid)) {
+		Variant *instance_members = p_instance->members.ptrw();
+		const int *indices = p_script->implicit_member_indices.ptr();
+		const Variant *values = p_script->implicit_member_values.ptr();
+		for (uint32_t i = 0; i < p_script->implicit_member_indices.size(); i++) {
+			instance_members[indices[i]] = values[i];
+		}
 		p_script->implicit_initializer->call(p_instance, nullptr, 0, r_error);
 	} else {
 		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
@@ -1456,6 +1462,8 @@ void GDScript::clear() {
 	}
 
 	member_indices.clear();
+	implicit_member_indices.clear();
+	implicit_member_values.clear();
 	static_variables.clear();
 	static_variables_indices.clear();
 

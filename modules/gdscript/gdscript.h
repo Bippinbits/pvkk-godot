@@ -173,6 +173,12 @@ private:
 	GDScriptFunction *initializer = nullptr; // Direct pointer to `new()`/`_init()` member function, faster to locate.
 
 	GDScriptFunction *implicit_initializer = nullptr; // `@implicit_new()` special function.
+	// Members of this class whose value after `@implicit_new()` is a constant of a value type
+	// (`var hit := false`, `var speed: float`): every instance gets them copied in before that
+	// function runs, which then does not set them. It set each with one or two instructions,
+	// and a script with many members spent most of its instance creation there.
+	LocalVector<int> implicit_member_indices;
+	LocalVector<Variant> implicit_member_values;
 	GDScriptFunction *implicit_ready = nullptr; // `@implicit_ready()` special function.
 	GDScriptFunction *static_initializer = nullptr; // `@static_initializer()` special function.
 
