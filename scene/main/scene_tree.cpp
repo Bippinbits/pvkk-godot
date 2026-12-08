@@ -831,8 +831,9 @@ void SceneTree::process_tweens(double p_delta, bool p_physics) {
 		List<Ref<Tween>>::Element *N = E->next();
 		Ref<Tween> &tween = E->get();
 
-		// Don't process if paused or process mode doesn't match.
-		if (!tween->can_process(paused) || (p_physics == (tween->get_process_mode() == Tween::TWEEN_PROCESS_IDLE))) {
+		// Don't process if paused or process mode doesn't match. The mode first: can_process
+		// looks the bound node up, and every tween is seen by the idle pass and each physics tick.
+		if ((p_physics == (tween->get_process_mode() == Tween::TWEEN_PROCESS_IDLE)) || !tween->can_process(paused)) {
 			if (E == L) {
 				break;
 			}
