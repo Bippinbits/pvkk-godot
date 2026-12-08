@@ -68,6 +68,9 @@ class SceneState : public RefCounted {
 
 		Vector<Property> properties;
 		Vector<int> groups;
+		// A node unique in its owner: its key in the owner's unique nodes ("%" + name), made
+		// once when the scene's data is set, not at every instantiate. Empty when not made.
+		StringName unique_key;
 	};
 
 	struct DeferredNodePathProperties {
@@ -102,6 +105,7 @@ class SceneState : public RefCounted {
 	Vector<String> _get_node_groups(int p_idx) const;
 
 	int _find_base_scene_node_remap_key(int p_idx) const;
+	void _make_unique_key(NodeData &r_node) const;
 
 	Node *_recover_node_path_index(Node *p_base, int p_idx) const;
 

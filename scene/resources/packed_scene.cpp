@@ -568,6 +568,10 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
 				if (owner) {
 					node->_set_owner_nocheck(owner);
 					if (node->data.unique_name_in_owner) {
+						if (!n.unique_key.is_empty() && node->data.name == snames[n.name]) {
+							node->data.unique_key = n.unique_key;
+							node->data.unique_key_name = node->data.name;
+						}
 						node->_acquire_unique_name_in_owner();
 					}
 				}
@@ -1388,6 +1392,10 @@ Error SceneState::pack(Node *p_scene) {
 		variants.write[idx] = E.key;
 	}
 
+	for (NodeData &nd : nodes) {
+		_make_unique_key(nd);
+	}
+
 	node_paths.resize(nodepath_map.size());
 	id_paths.resize(nodepath_map.size());
 	for (const KeyValue<Node *, int> &E : nodepath_map) {
@@ -1432,6 +1440,22 @@ void SceneState::set_path(const String &p_path) {
 
 String SceneState::get_path() const {
 	return path;
+}
+
+void SceneState::_make_unique_key(NodeData &r_node) const {
+	r_node.unique_key = StringName();
+	if (r_node.name < 0 || r_node.name >= names.size()) {
+		return;
+	}
+	for (const NodeData::Property &prop : r_node.properties) {
+		uint32_t prop_name = prop.name & FLAG_PROP_NAME_MASK;
+		if (prop_name < (uint32_t)names.size() && names[prop_name] == SNAME("unique_name_in_owner") && prop.value >= 0 && prop.value < variants.size()) {
+			const Variant &value = variants[prop.value];
+			if (value.get_type() == Variant::BOOL && bool(value)) {
+				r_node.unique_key = StringName(UNIQUE_NODE_PREFIX + String(names[r_node.name]));
+			}
+		}
+	}
 }
 
 void SceneState::clear() {
@@ -1723,6 +1747,7 @@ void SceneState::set_bundled_scene(const Dictionary &p_dictionary) {
 			for (int j = 0; j < nd.groups.size(); j++) {
 				nd.groups.write[j] = r[idx++];
 			}
+			_make_unique_key(nd);
 		}
 	}
 
@@ -2346,6 +2371,7 @@ void SceneState::add_node_property(int p_node, int p_name, int p_value, bool p_d
 	}
 	prop.value = p_value;
 	nodes.write[p_node].properties.push_back(prop);
+	_make_unique_key(nodes.write[p_node]);
 }
 
 void SceneState::add_node_group(int p_node, int p_group) {

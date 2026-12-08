@@ -212,6 +212,11 @@ private:
 		int32_t depth = -1;
 		int blocked = 0; // Safeguard that throws an error when attempting to modify the tree in a harmful way while being traversed.
 		StringName name;
+		// The key in the owner's owned_unique_nodes ("%" + name), made when a unique name is
+		// first acquired and again only after a rename: a scene's unique nodes take theirs
+		// at every instantiate and give it back at every free.
+		StringName unique_key;
+		StringName unique_key_name;
 		SceneTree *tree = nullptr;
 
 		String editor_description;
@@ -338,6 +343,7 @@ private:
 
 	void _release_unique_name_in_owner();
 	void _acquire_unique_name_in_owner();
+	const StringName &_unique_key();
 
 	void _clean_up_owner();
 

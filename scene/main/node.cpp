@@ -2209,9 +2209,17 @@ void Node::_set_owner_nocheck(Node *p_owner) {
 	owner_changed_notify();
 }
 
+const StringName &Node::_unique_key() {
+	if (unlikely(data.unique_key_name != data.name || data.unique_key.is_empty())) {
+		data.unique_key = StringName(UNIQUE_NODE_PREFIX + data.name.operator String());
+		data.unique_key_name = data.name;
+	}
+	return data.unique_key;
+}
+
 void Node::_release_unique_name_in_owner() {
 	ERR_FAIL_NULL(data.owner); // Safety check.
-	StringName key = StringName(UNIQUE_NODE_PREFIX + data.name.operator String());
+	const StringName &key = _unique_key();
 	Node **which = data.owner->data.owned_unique_nodes.getptr(key);
 	if (which == nullptr || *which != this) {
 		return; // Ignore.
@@ -2221,7 +2229,7 @@ void Node::_release_unique_name_in_owner() {
 
 void Node::_acquire_unique_name_in_owner() {
 	ERR_FAIL_NULL(data.owner); // Safety check.
-	StringName key = StringName(UNIQUE_NODE_PREFIX + data.name.operator String());
+	const StringName &key = _unique_key();
 	Node **which = data.owner->data.owned_unique_nodes.getptr(key);
 	if (which != nullptr && *which != this) {
 		String which_path = String(is_inside_tree() ? (*which)->get_path() : data.owner->get_path_to(*which));
@@ -2230,7 +2238,7 @@ void Node::_acquire_unique_name_in_owner() {
 		data.unique_name_in_owner = false;
 		return;
 	}
-	data.owner->data.owned_unique_nodes[key] = this;
+	data.owner->data.owned_unique_nodes.insert(key, this);
 }
 
 void Node::set_unique_name_in_owner(bool p_enabled) {
