@@ -99,6 +99,11 @@ private:
 		Vector<Node *> physics_nodes;
 		bool node_order_dirty = true;
 		bool physics_node_order_dirty = true;
+		// How many leading nodes of each list are in order, and the tree order they were put in.
+		uint32_t nodes_sorted = 0;
+		uint32_t physics_nodes_sorted = 0;
+		uint64_t nodes_order_version = 0;
+		uint64_t physics_nodes_order_version = 0;
 		bool removed = false;
 		Node *owner = nullptr;
 		uint64_t last_pass = 0;
@@ -114,6 +119,9 @@ private:
 	bool process_groups_dirty = true;
 	LocalVector<ProcessGroup *> local_process_group_cache; // Used when processing to group what needs to
 	uint64_t process_last_pass = 1;
+	// Counts the moves of nodes among their siblings: the only change of tree order
+	// that leaves a node in its process list.
+	uint64_t node_order_version = 1;
 
 	ProcessGroup default_process_group;
 
@@ -246,6 +254,7 @@ private:
 	void _add_process_group(Node *p_node);
 	void _remove_node_from_process_group(Node *p_node, Node *p_owner);
 	void _add_node_to_process_group(Node *p_node, Node *p_owner);
+	void _node_order_changed() { node_order_version++; }
 
 	void _call_group_flags(const Variant **p_args, int p_argcount, Callable::CallError &r_error);
 	void _call_group(const Variant **p_args, int p_argcount, Callable::CallError &r_error);

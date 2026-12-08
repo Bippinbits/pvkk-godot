@@ -1160,6 +1160,61 @@ bool SceneTree::is_suspended() const {
 	return suspended;
 }
 
+// Puts a process list in order when its first p_sorted nodes already are and the rest
+// were added since. Only the added nodes are sorted; each is then placed among the
+// others by a binary search and the nodes between them move once. The order is the
+// one a sort of the whole list gives, as no two nodes compare equal.
+template <typename Comparator>
+static void _order_added_process_nodes(Vector<Node *> &r_nodes, uint32_t p_sorted) {
+	const uint32_t total = r_nodes.size();
+	if (p_sorted >= total) {
+		return;
+	}
+	const uint32_t added = total - p_sorted;
+	Node **nodes = r_nodes.ptrw();
+
+	SortArray<Node *, Comparator> sorter;
+	sorter.sort(nodes + p_sorted, added);
+	if (p_sorted == 0) {
+		return;
+	}
+
+	LocalVector<Node *> added_nodes;
+	added_nodes.resize(added);
+	memcpy(added_nodes.ptr(), nodes + p_sorted, added * sizeof(Node *));
+
+	// Where each added node goes among the sorted ones: never before the previous one.
+	Comparator less;
+	LocalVector<uint32_t> places;
+	places.resize(added);
+	uint32_t low = 0;
+	for (uint32_t i = 0; i < added; i++) {
+		uint32_t high = p_sorted;
+		while (low < high) {
+			const uint32_t mid = (low + high) / 2;
+			if (less(nodes[mid], added_nodes[i])) {
+				low = mid + 1;
+			} else {
+				high = mid;
+			}
+		}
+		places[i] = low;
+	}
+
+	// From the back, so that no node is overwritten before it has moved.
+	uint32_t write = total;
+	uint32_t read_end = p_sorted;
+	for (uint32_t i = added; i-- > 0;) {
+		const uint32_t block = read_end - places[i];
+		if (block > 0) {
+			memmove(nodes + write - block, nodes + places[i], block * sizeof(Node *));
+		}
+		write -= block;
+		read_end = places[i];
+		nodes[--write] = added_nodes[i];
+	}
+}
+
 void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 	// When reading this function, keep in mind that this code must work in a way where
 	// if any node is removed, this needs to continue working.
@@ -1171,14 +1226,28 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 		return;
 	}
 
+	// Nodes were added since the last pass. The ones before them are still in order
+	// unless a node moved among its siblings since, and then the whole list is sorted.
 	if (p_physics) {
 		if (p_group->physics_node_order_dirty) {
-			nodes.sort_custom<Node::ComparatorWithPhysicsPriority>();
+			if (p_group->physics_nodes_order_version != node_order_version) {
+				nodes.sort_custom<Node::ComparatorWithPhysicsPriority>();
+			} else {
+				_order_added_process_nodes<Node::ComparatorWithPhysicsPriority>(nodes, p_group->physics_nodes_sorted);
+			}
+			p_group->physics_nodes_sorted = nodes.size();
+			p_group->physics_nodes_order_version = node_order_version;
 			p_group->physics_node_order_dirty = false;
 		}
 	} else {
 		if (p_group->node_order_dirty) {
-			nodes.sort_custom<Node::ComparatorWithPriority>();
+			if (p_group->nodes_order_version != node_order_version) {
+				nodes.sort_custom<Node::ComparatorWithPriority>();
+			} else {
+				_order_added_process_nodes<Node::ComparatorWithPriority>(nodes, p_group->nodes_sorted);
+			}
+			p_group->nodes_sorted = nodes.size();
+			p_group->nodes_order_version = node_order_version;
 			p_group->node_order_dirty = false;
 		}
 	}
@@ -1388,13 +1457,21 @@ void SceneTree::_remove_node_from_process_group(Node *p_node, Node *p_owner) {
 	ProcessGroup *pg = p_owner ? (ProcessGroup *)p_owner->data.process_group : &default_process_group;
 
 	if (p_node->is_processing() || p_node->is_processing_internal()) {
-		bool found = pg->nodes.erase(p_node);
-		ERR_FAIL_COND(!found);
+		const int64_t at = pg->nodes.find(p_node);
+		ERR_FAIL_COND(at < 0);
+		pg->nodes.remove_at(at);
+		if (at < pg->nodes_sorted) {
+			pg->nodes_sorted--;
+		}
 	}
 
 	if (p_node->is_physics_processing() || p_node->is_physics_processing_internal()) {
-		bool found = pg->physics_nodes.erase(p_node);
-		ERR_FAIL_COND(!found);
+		const int64_t at = pg->physics_nodes.find(p_node);
+		ERR_FAIL_COND(at < 0);
+		pg->physics_nodes.remove_at(at);
+		if (at < pg->physics_nodes_sorted) {
+			pg->physics_nodes_sorted--;
+		}
 	}
 }
 
