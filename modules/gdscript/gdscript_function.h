@@ -466,6 +466,26 @@ private:
 
 	GDScript *_script = nullptr;
 	int _initial_line = 0;
+
+public:
+	// A `_notification(what)` whose body does something only for these notifications: it is
+	// a list of `if what == CONSTANT ...:` (see GDScriptCompiler::_notification_filter).
+	// GDScriptInstance::notification calls it for no other.
+	bool notification_filtered = false;
+	LocalVector<int> notification_filter;
+	_FORCE_INLINE_ bool skips_notification(int p_what) const {
+		if (!notification_filtered) {
+			return false;
+		}
+		for (int n : notification_filter) {
+			if (n == p_what) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+private:
 	int _argument_count = 0;
 	int _vararg_index = -1;
 	int _stack_size = 0;

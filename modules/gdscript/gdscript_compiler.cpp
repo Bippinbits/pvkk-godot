@@ -2284,6 +2284,71 @@ Error GDScriptCompiler::_parse_block(CodeGen &codegen, const GDScriptParser::Sui
 	return OK;
 }
 
+// Whether the condition can only be true when the parameter `p_what` equals one of a set of
+// int constants, which it adds to r_set: `what == C`, `C == what`, `<such> and <anything>`
+// (the right side runs only when the left is true), `<such> or <such>`.
+bool GDScriptCompiler::_notification_condition(const GDScriptParser::ExpressionNode *p_cond, const StringName &p_what, LocalVector<int> &r_set) {
+	if (p_cond == nullptr || p_cond->type != GDScriptParser::Node::BINARY_OPERATOR) {
+		return false;
+	}
+	const GDScriptParser::BinaryOpNode *op = static_cast<const GDScriptParser::BinaryOpNode *>(p_cond);
+	switch (op->operation) {
+		case GDScriptParser::BinaryOpNode::OP_LOGIC_AND:
+			return _notification_condition(op->left_operand, p_what, r_set);
+		case GDScriptParser::BinaryOpNode::OP_LOGIC_OR:
+			return _notification_condition(op->left_operand, p_what, r_set) && _notification_condition(op->right_operand, p_what, r_set);
+		case GDScriptParser::BinaryOpNode::OP_COMP_EQUAL: {
+			const GDScriptParser::ExpressionNode *param = op->left_operand;
+			const GDScriptParser::ExpressionNode *value = op->right_operand;
+			if (param == nullptr || value == nullptr) {
+				return false;
+			}
+			if (param->type != GDScriptParser::Node::IDENTIFIER) {
+				SWAP(param, value);
+			}
+			if (param->type != GDScriptParser::Node::IDENTIFIER) {
+				return false;
+			}
+			const GDScriptParser::IdentifierNode *id = static_cast<const GDScriptParser::IdentifierNode *>(param);
+			if (id->name != p_what || id->source != GDScriptParser::IdentifierNode::FUNCTION_PARAMETER) {
+				return false;
+			}
+			if (!value->is_constant || value->reduced_value.get_type() != Variant::INT) {
+				return false;
+			}
+			r_set.push_back(int(value->reduced_value));
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
+// Whether the body does something only when `p_what` is in r_set: nothing but `pass` and
+// `if` statements whose condition passes _notification_condition, with an `elif` chain of
+// the same and no `else`. For any other value every condition is false at once and nothing runs.
+bool GDScriptCompiler::_notification_filter(const GDScriptParser::SuiteNode *p_suite, const StringName &p_what, LocalVector<int> &r_set) {
+	if (p_suite == nullptr) {
+		return false;
+	}
+	for (const GDScriptParser::Node *statement : p_suite->statements) {
+		if (statement->type == GDScriptParser::Node::PASS) {
+			continue;
+		}
+		if (statement->type != GDScriptParser::Node::IF) {
+			return false;
+		}
+		const GDScriptParser::IfNode *if_node = static_cast<const GDScriptParser::IfNode *>(statement);
+		if (!_notification_condition(if_node->condition, p_what, r_set)) {
+			return false;
+		}
+		if (if_node->false_block && !_notification_filter(if_node->false_block, p_what, r_set)) {
+			return false;
+		}
+	}
+	return !r_set.is_empty();
+}
+
 GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_script, const GDScriptParser::ClassNode *p_class, const GDScriptParser::FunctionNode *p_func, bool p_for_ready, bool p_for_lambda) {
 	r_error = OK;
 	CodeGen codegen;
@@ -2500,6 +2565,14 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 	}
 
 	GDScriptFunction *gd_function = codegen.generator->write_end();
+
+	if (p_func && !p_for_lambda && !p_func->is_static && p_func->identifier->name == GDScriptLanguage::get_singleton()->strings._notification && p_func->parameters.size() == 1) {
+		LocalVector<int> filter;
+		if (_notification_filter(p_func->body, p_func->parameters[0]->identifier->name, filter)) {
+			gd_function->notification_filtered = true;
+			gd_function->notification_filter = filter;
+		}
+	}
 
 	if (is_initializer) {
 		p_script->initializer = gd_function;

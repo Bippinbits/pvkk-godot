@@ -173,6 +173,9 @@ class GDScriptCompiler {
 	GDScriptParser::ExpressionNode *awaited_node = nullptr;
 	bool has_static_data = false;
 
+	static bool _notification_condition(const GDScriptParser::ExpressionNode *p_cond, const StringName &p_what, LocalVector<int> &r_set);
+	static bool _notification_filter(const GDScriptParser::SuiteNode *p_suite, const StringName &p_what, LocalVector<int> &r_set);
+
 public:
 	static void convert_to_initializer_type(Variant &p_variant, const GDScriptParser::VariableNode *p_node);
 	static void make_scripts(GDScript *p_script, const GDScriptParser::ClassNode *p_class, bool p_keep_state);

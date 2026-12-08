@@ -1938,9 +1938,47 @@ void GDScriptInstance::notification(int p_notification, bool p_reversed) {
 	}
 
 	//notification is not virtual, it gets called at ALL levels just like in C.
+	const StringName &notification_str = GDScriptLanguage::get_singleton()->strings._notification;
+
+	// Every notification an object gets comes here: process and physics process each frame,
+	// parented and child order changed for each child added. Most scripts define
+	// _notification at no level, so the levels that do are found first, without an
+	// allocation, and such a script returns before anything else.
+	constexpr uint32_t INLINE_LEVELS = 16;
+	GDScriptFunction *inline_funcs[INLINE_LEVELS];
+	uint32_t func_count = 0;
+	bool deep = false;
+	for (GDScript *sptr = script.ptr(); sptr; sptr = sptr->base.ptr()) {
+		if (likely(sptr->valid)) {
+			HashMap<StringName, GDScriptFunction *>::ConstIterator E = sptr->member_functions.find(notification_str);
+			if (E && !E->value->skips_notification(p_notification)) {
+				if (unlikely(func_count == INLINE_LEVELS)) {
+					deep = true;
+					break;
+				}
+				inline_funcs[func_count++] = E->value;
+			}
+		}
+	}
+	if (func_count == 0) {
+		return;
+	}
+
 	Variant value = p_notification;
 	const Variant *args[1] = { &value };
-	const StringName &notification_str = GDScriptLanguage::get_singleton()->strings._notification;
+
+	if (likely(!deep)) {
+		// inline_funcs holds the levels from the most derived to the base.
+		for (uint32_t i = 0; i < func_count; i++) {
+			GDScriptFunction *f = inline_funcs[p_reversed ? i : func_count - 1 - i];
+			Callable::CallError err;
+			f->call(this, args, 1, err);
+			if (err.error != Callable::CallError::CALL_OK) {
+				//print error about notification call
+			}
+		}
+		return;
+	}
 
 	LocalVector<GDScript *> script_stack;
 	uint32_t script_count = 0;

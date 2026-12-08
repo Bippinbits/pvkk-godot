@@ -577,7 +577,8 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
 			if (p_edit_state == GEN_EDIT_STATE_MAIN) {
 				_sanitize_node_pinned_properties(node);
 			} else {
-				node->remove_meta("_edit_pinned_properties_");
+				// SNAME: this runs for every node of every scene instantiated, and a name made from text each time cost a lookup.
+				node->remove_meta(SNAME("_edit_pinned_properties_"));
 			}
 		}
 
