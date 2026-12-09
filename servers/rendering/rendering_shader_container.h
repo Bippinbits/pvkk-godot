@@ -68,7 +68,13 @@ protected:
 		uint32_t push_constant_stages_mask = 0;
 		uint32_t stage_count = 0;
 		uint32_t shader_name_len = 0;
+		// The struct is written to shader cache files as it is (to_bytes()), and these four bytes
+		// were the compiler's padding after shader_name_len, which nothing set: every compile of
+		// the same shader wrote different bytes, and a captured cache showed every file changed.
+		// Named and zeroed, the layout and file format stay the same.
+		uint32_t padding = 0;
 	};
+	static_assert(sizeof(ReflectionData) == 64, "ReflectionData is written to shader cache files as it is, and must keep its layout.");
 
 	struct ReflectionBindingData {
 		uint32_t type = 0;
