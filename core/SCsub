@@ -162,6 +162,16 @@ if env["builtin_zstd"]:
     env_thirdparty.add_source_files(thirdparty_obj, thirdparty_zstd_sources)
 
 
+if env["use_mimalloc"]:
+    if not os.path.isfile(env.Dir("#thirdparty/mimalloc/src").abspath + "/static.c"):
+        print("use_mimalloc=yes needs the mimalloc sources in thirdparty/mimalloc.")
+        Exit(255)
+    env_mimalloc = env_thirdparty.Clone()
+    env_mimalloc.Prepend(CPPPATH=["#thirdparty/mimalloc/include"])
+    env_mimalloc.Append(CPPDEFINES=[("MI_DEBUG", 0), ("MI_SECURE", 0)] if env["target"] == "template_release" else [])
+    env_mimalloc.add_source_files(thirdparty_obj, ["#thirdparty/mimalloc/src/static.c"])
+    env.Append(CPPDEFINES=["MIMALLOC_ENABLED"])
+
 env.core_sources += thirdparty_obj
 
 

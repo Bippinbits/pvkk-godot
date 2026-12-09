@@ -35,6 +35,19 @@
 
 #include <cstdlib>
 
+#ifdef MIMALLOC_ENABLED
+#include "thirdparty/mimalloc/include/mimalloc.h"
+#define GODOT_SYS_MALLOC mi_malloc
+#define GODOT_SYS_CALLOC mi_calloc
+#define GODOT_SYS_REALLOC mi_realloc
+#define GODOT_SYS_FREE mi_free
+#else
+#define GODOT_SYS_MALLOC malloc
+#define GODOT_SYS_CALLOC calloc
+#define GODOT_SYS_REALLOC realloc
+#define GODOT_SYS_FREE free
+#endif
+
 void *operator new(size_t p_size, const char *p_description) {
 	return Memory::alloc_static(p_size, false);
 }
@@ -66,7 +79,7 @@ void *Memory::alloc_aligned_static(size_t p_bytes, size_t p_alignment) {
 	DEV_ASSERT(is_power_of_2(p_alignment));
 
 	void *p1, *p2;
-	if ((p1 = (void *)malloc(p_bytes + p_alignment - 1 + sizeof(uint32_t))) == nullptr) {
+	if ((p1 = (void *)GODOT_SYS_MALLOC(p_bytes + p_alignment - 1 + sizeof(uint32_t))) == nullptr) {
 		return nullptr;
 	}
 	GodotProfileAlloc(p1, p_bytes + p_alignment - 1 + sizeof(uint32_t));
@@ -93,7 +106,7 @@ void Memory::free_aligned_static(void *p_memory) {
 	uint32_t offset = *((uint32_t *)p_memory - 1);
 	void *p = (void *)((uint8_t *)p_memory - offset);
 	GodotProfileFree(p);
-	free(p);
+	GODOT_SYS_FREE(p);
 }
 
 template <bool p_ensure_zero>
@@ -106,9 +119,9 @@ void *Memory::alloc_static(size_t p_bytes, bool p_pad_align) {
 
 	void *mem;
 	if constexpr (p_ensure_zero) {
-		mem = calloc(1, p_bytes + (prepad ? DATA_OFFSET : 0));
+		mem = GODOT_SYS_CALLOC(1, p_bytes + (prepad ? DATA_OFFSET : 0));
 	} else {
-		mem = malloc(p_bytes + (prepad ? DATA_OFFSET : 0));
+		mem = GODOT_SYS_MALLOC(p_bytes + (prepad ? DATA_OFFSET : 0));
 	}
 
 	ERR_FAIL_NULL_V(mem, nullptr);
@@ -161,13 +174,13 @@ void *Memory::realloc_static(void *p_memory, size_t p_bytes, bool p_pad_align) {
 
 		if (p_bytes == 0) {
 			GodotProfileFree(mem);
-			free(mem);
+			GODOT_SYS_FREE(mem);
 			return nullptr;
 		} else {
 			*s = p_bytes;
 
 			GodotProfileFree(mem);
-			mem = (uint8_t *)realloc(mem, p_bytes + DATA_OFFSET);
+			mem = (uint8_t *)GODOT_SYS_REALLOC(mem, p_bytes + DATA_OFFSET);
 			ERR_FAIL_NULL_V(mem, nullptr);
 			GodotProfileAlloc(mem, p_bytes + DATA_OFFSET);
 
@@ -179,7 +192,7 @@ void *Memory::realloc_static(void *p_memory, size_t p_bytes, bool p_pad_align) {
 		}
 	} else {
 		GodotProfileFree(mem);
-		mem = (uint8_t *)realloc(mem, p_bytes);
+		mem = (uint8_t *)GODOT_SYS_REALLOC(mem, p_bytes);
 
 		ERR_FAIL_COND_V(mem == nullptr && p_bytes > 0, nullptr);
 		GodotProfileAlloc(mem, p_bytes);
@@ -208,10 +221,10 @@ void Memory::free_static(void *p_ptr, bool p_pad_align) {
 #endif
 
 		GodotProfileFree(mem);
-		free(mem);
+		GODOT_SYS_FREE(mem);
 	} else {
 		GodotProfileFree(mem);
-		free(mem);
+		GODOT_SYS_FREE(mem);
 	}
 }
 

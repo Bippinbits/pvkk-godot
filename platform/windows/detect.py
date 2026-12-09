@@ -188,6 +188,10 @@ def get_opts():
         ("msvc_version", "MSVC version to use. Handled automatically by SCons if omitted.", ""),
         BoolVariable("use_mingw", "Use the Mingw compiler, even if MSVC is installed.", False),
         BoolVariable("use_llvm", "Use the LLVM compiler", False),
+        EnumVariable(
+            "pgo", "Profile-guided optimization with clang-cl (needs use_llvm=yes)", "none", ["none", "generate", "use"]
+        ),
+        ("pgo_profile", "Merged .profdata file for pgo=use", ""),
         BoolVariable("use_static_cpp", "Link MinGW/MSVC C++ runtime libraries statically", True),
         BoolVariable("use_asan", "Use address sanitizer (ASAN)", False),
         BoolVariable("use_ubsan", "Use LLVM compiler undefined behavior sanitizer (UBSAN)", False),
@@ -487,6 +491,29 @@ def configure_msvc(env: "SConsEnvironment"):
         LIBS += [f"clang_rt.builtins-{env['arch']}"]
 
     env.Append(LINKFLAGS=[p + env["LIBSUFFIX"] for p in LIBS])
+
+    ## PGO
+
+    if env["pgo"] != "none":
+        if not env["use_llvm"]:
+            print("PGO is only supported with clang-cl, use `use_llvm=yes`.")
+            sys.exit(255)
+        if env["pgo"] == "generate":
+            env.AppendUnique(CCFLAGS=["-fprofile-instr-generate"])
+            env.Append(LINKFLAGS=[f"clang_rt.profile-{env['arch']}{env['LIBSUFFIX']}"])
+        else:
+            profile = os.path.abspath(env["pgo_profile"]) if env["pgo_profile"] else ""
+            if not os.path.isfile(profile):
+                print(f"pgo=use needs pgo_profile=<path to .profdata>, got '{env['pgo_profile']}'.")
+                sys.exit(255)
+            env.AppendUnique(
+                CCFLAGS=[
+                    f"-fprofile-instr-use={profile}",
+                    "-Wno-profile-instr-out-of-date",
+                    "-Wno-profile-instr-unprofiled",
+                    "-Wno-backend-plugin",
+                ]
+            )
 
     ## LTO
 

@@ -16,6 +16,11 @@ on:
         type: boolean
         default: true
 
+env:
+  MIMALLOC_TAG: v2.1.7
+  PGO_PROFILE_XZ: misc/pgo/windows_template_release.profdata.xz
+  PGO_LLVM_VERSION: misc/pgo/llvm_version.txt
+
 jobs:
   # ─────────────────────────────────────────────
   # Linux Editor  (x86_64)
@@ -148,13 +153,13 @@ jobs:
           path: bin/Godot-macos-editor-arm64.zip
 
   # ─────────────────────────────────────────────
-  # Windows Builds (MSVC)
+  # Windows Builds (clang-cl)
   # ─────────────────────────────────────────────
   build-windows:
     name: 🪟 Windows Builds
     if: ${{ inputs.build_windows }}
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
 
     strategy:
       fail-fast: false
@@ -163,32 +168,62 @@ jobs:
           - name: Editor
             target: editor
             artifact: godot-windows-editor-x86_64
-            bin: bin/godot.windows.editor.x86_64.exe
+            flags: lto=thin
 
           - name: Template Debug
             target: template_debug
             artifact: godot-windows-template-debug-x86_64
-            bin: bin/godot.windows.template_debug.x86_64.exe
+            flags: ""
 
           - name: Template Release
             target: template_release
             artifact: godot-windows-template-release-x86_64
-            bin: bin/godot.windows.template_release.x86_64.exe
+            flags: lto=thin
+            release: true
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          lfs: ${{ matrix.release || false }}
 
       - name: Setup Python + SCons
         run: |
           python -m pip install --upgrade pip
           pip install scons requests
 
-      # ─────────────────────────────────────────
-      # D3D12 (non-fatal)
-      # ─────────────────────────────────────────
+      - name: Pin LLVM to the PGO profile's version
+        if: ${{ matrix.release }}
+        shell: pwsh
+        run: |
+          $trained = Get-Content $env:PGO_LLVM_VERSION -Raw
+          if ($trained -notmatch "clang version (\S+)") { echo "::error::Cannot read $env:PGO_LLVM_VERSION"; exit 1 }
+          choco install llvm --version=$($Matches[1]) -y --no-progress --force
+          if ($LASTEXITCODE -ne 0) { echo "::error::Could not install LLVM $($Matches[1])"; exit 1 }
+
+      - name: Check LLVM
+        shell: pwsh
+        run: |
+          clang-cl --version
+          lld-link --version
+
+      - name: Unpack PGO profile
+        id: pgo
+        if: ${{ matrix.release }}
+        shell: pwsh
+        run: |
+          $trained = (Get-Content $env:PGO_LLVM_VERSION -Raw).Trim()
+          $current = (clang-cl --version | Select-Object -First 1).Trim()
+          if ($trained -ne $current) {
+            echo "::error::PGO profile was trained with '$trained' but CI has '$current'"
+            exit 1
+          }
+          $profile_path = $env:PGO_PROFILE_XZ -replace "\.xz$", ""
+          python -c "import lzma, shutil, sys; shutil.copyfileobj(lzma.open(sys.argv[1]), open(sys.argv[2], 'wb'))" $env:PGO_PROFILE_XZ $profile_path
+          if ($LASTEXITCODE -ne 0) { echo "::error::Could not unpack $env:PGO_PROFILE_XZ"; exit 1 }
+          echo "profile=$profile_path" >> $env:GITHUB_OUTPUT
+
       - name: Fetch D3D12 dependencies
         id: d3d12
         shell: pwsh
@@ -201,39 +236,39 @@ jobs:
             echo "enabled=no" >> $env:GITHUB_OUTPUT
           }
 
-      # ─────────────────────────────────────────
-      # Build
-      # ─────────────────────────────────────────
+      - name: Fetch mimalloc
+        if: ${{ matrix.release }}
+        shell: pwsh
+        run: git clone --depth 1 --branch $env:MIMALLOC_TAG https://github.com/microsoft/mimalloc thirdparty/mimalloc
+
       - name: Build (${{ matrix.name }})
         shell: pwsh
         run: |
-          scons `
-            platform=windows `
-            target=${{ matrix.target }} `
-            arch=x86_64 `
-            debug_symbols=yes `
-            d3d12=${{ steps.d3d12.outputs.enabled }}
+          $opts = @("platform=windows", "target=${{ matrix.target }}", "arch=x86_64", "use_llvm=yes", "debug_symbols=yes", "d3d12=${{ steps.d3d12.outputs.enabled }}")
+          $opts += "${{ matrix.flags }}".Split(" ", [StringSplitOptions]::RemoveEmptyEntries)
+          if ("${{ matrix.release }}" -eq "true") { $opts += "use_mimalloc=yes" }
+          if ("${{ matrix.release }}" -eq "true") { $opts += "pgo=use"; $opts += "pgo_profile=${{ steps.pgo.outputs.profile }}" }
+          Write-Host "scons $($opts -join ' ')"
+          scons @opts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Compute PDB path
-        id: paths
+      - name: Rename outputs to the MSVC names
         shell: pwsh
         run: |
-          $pdb = "${{ matrix.bin }}" -replace "\.exe$", ".pdb"
-          echo "pdb=$pdb" >> $env:GITHUB_OUTPUT
-
-      - name: Validate build output
-        shell: pwsh
-        run: |
-          if (!(Test-Path "${{ matrix.bin }}")) { throw "Missing EXE: ${{ matrix.bin }}" }
-          if (!(Test-Path "${{ steps.paths.outputs.pdb }}")) { throw "Missing PDB: ${{ steps.paths.outputs.pdb }}" }
+          $base = "bin/godot.windows.${{ matrix.target }}.x86_64"
+          foreach ($ext in @("exe", "pdb")) {
+            if (!(Test-Path "$base.llvm.$ext")) { throw "Missing $base.llvm.$ext" }
+            Move-Item -Force "$base.llvm.$ext" "$base.$ext"
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
-            ${{ matrix.bin }}
-            ${{ steps.paths.outputs.pdb }}
+            bin/godot.windows.${{ matrix.target }}.x86_64.exe
+            bin/godot.windows.${{ matrix.target }}.x86_64.pdb
+
   tag-build:
     name: 🏷️ Tag successful build
     needs: [build-linux-editor, build-macos-editor, build-windows]

@@ -21,3 +21,5 @@ misc/msvs/* eol=crlf
 *.png binary
 *.ttf binary
 *.tza binary
+
+misc/pgo/*.xz filter=lfs diff=lfs merge=lfs -text
