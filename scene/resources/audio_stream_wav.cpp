@@ -33,6 +33,13 @@
 #include "core/io/file_access_memory.h"
 #include "core/io/marshalls.h"
 
+// thirdparty/misc/qoa.c: qoa_decode_frame in steps (pathogenic fork).
+extern "C" {
+unsigned int qoa_decode_frame_begin(const unsigned char *bytes, unsigned int size, qoa_desc *qoa, unsigned int *frame_samples);
+unsigned int qoa_decode_frame_slices(const unsigned char *bytes, unsigned int p, qoa_desc *qoa, short *sample_data,
+		unsigned int frame_samples, unsigned int *decoded, unsigned int until);
+}
+
 const float TRIM_DB_LIMIT = -50;
 const int TRIM_FADE_OUT_FRAMES = 500;
 
@@ -176,13 +183,23 @@ void AudioStreamPlaybackWAV::decode_samples(const Depth *p_src, AudioFrame *p_ds
 		} else if (is_qoa) {
 			uint64_t new_data_ofs = 8 + pos / QOA_FRAME_LEN * p_qoa->frame_len;
 
+			const uint8_t *ofs_src = (uint8_t *)p_src + new_data_ofs;
 			if (p_qoa->data_ofs != new_data_ofs) {
 				p_qoa->data_ofs = new_data_ofs;
-				const uint8_t *ofs_src = (uint8_t *)p_src + p_qoa->data_ofs;
-				qoa_decode_frame(ofs_src, p_qoa->frame_len, &p_qoa->desc, p_qoa->dec.ptr(), &p_qoa->dec_len);
+				// A bad frame reads 0 samples, and the buffer keeps what it held, as before.
+				p_qoa->read_pos = qoa_decode_frame_begin(ofs_src, p_qoa->frame_len, &p_qoa->desc, &p_qoa->frame_samples);
+				p_qoa->decoded = 0;
 			}
 
-			uint32_t dec_idx = pos % QOA_FRAME_LEN << (is_stereo ? 1 : 0);
+			// Slices are decoded as playback reaches them. Starting a sound mixes its first
+			// samples on the thread that plays it, and decoded the whole frame there.
+			const uint32_t frame_pos = pos % QOA_FRAME_LEN;
+			if (frame_pos >= p_qoa->decoded && p_qoa->decoded < p_qoa->frame_samples) {
+				p_qoa->read_pos = qoa_decode_frame_slices(ofs_src, p_qoa->read_pos, &p_qoa->desc, p_qoa->dec.ptr(),
+						p_qoa->frame_samples, &p_qoa->decoded, frame_pos);
+			}
+
+			uint32_t dec_idx = frame_pos << (is_stereo ? 1 : 0);
 
 			final = p_qoa->dec[dec_idx];
 			if (is_stereo) {

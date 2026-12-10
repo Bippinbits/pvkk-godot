@@ -56,6 +56,11 @@ class AudioStreamPlaybackWAV : public AudioStreamPlaybackResampled {
 		uint32_t frame_len = 0;
 		TightLocalVector<int16_t> dec;
 		uint32_t dec_len = 0;
+		// The frame at data_ofs is decoded a slice at a time: its sample count, the samples
+		// per channel decoded so far, and the read position of the next slice.
+		uint32_t frame_samples = 0;
+		uint32_t decoded = 0;
+		uint32_t read_pos = 0;
 	} qoa;
 
 	int64_t offset = 0;
