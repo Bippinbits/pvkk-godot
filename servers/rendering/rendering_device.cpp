@@ -6788,7 +6788,7 @@ Vector<RenderingDevice::MemoryUsage> RenderingDevice::get_memory_usage_details(M
 		const uint64_t upload_staging_size = upload_staging_buffers.blocks.size() * upload_staging_buffers.block_size;
 		uint64_t staging_buffer_memory = download_staging_size + upload_staging_size;
 		transfer_worker_pool_mutex.lock();
-		for (uint32_t i = 0; i < transfer_worker_pool.size(); i++) {
+		for (uint32_t i = 0; i < transfer_worker_pool_size; i++) {
 			TransferWorker *worker = transfer_worker_pool[i];
 			worker->thread_mutex.lock();
 			staging_buffer_memory += worker->staging_buffer_size_allocated;
