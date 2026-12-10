@@ -81,6 +81,9 @@ void PhysicsServer3DWrapMT::end_sync() {
 
 	if (create_thread) {
 		doing_sync.clear();
+		// A command another thread queued while the server was held spent the queue's only
+		// wake (see PhysicsServer2DWrapMT::end_sync()).
+		command_queue.wake_pump_if_pending();
 	}
 }
 

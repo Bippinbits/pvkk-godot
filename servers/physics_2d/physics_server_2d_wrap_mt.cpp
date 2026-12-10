@@ -81,6 +81,11 @@ void PhysicsServer2DWrapMT::end_sync() {
 
 	if (create_thread) {
 		doing_sync.clear();
+		// While the server was held, a command from another thread (a threaded resource load
+		// creating shapes) woke the server thread, which had to leave it queued. That was the
+		// queue's only wake, so without this the thread sleeps through every later push and the
+		// next sync() waits for it forever.
+		command_queue.wake_pump_if_pending();
 	}
 }
 

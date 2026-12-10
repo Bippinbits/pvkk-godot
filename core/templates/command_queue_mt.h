@@ -38,6 +38,9 @@
 #include "core/templates/tuple.h"
 #include "core/typedefs.h"
 
+#include <chrono>
+#include <thread>
+
 class CommandQueueMT {
 	static const size_t MAX_COMMAND_SIZE = 1024;
 
@@ -115,9 +118,15 @@ class CommandQueueMT {
 	uint32_t sync_head = 0;
 	uint32_t sync_tail = 0;
 	uint32_t sync_awaiters = 0;
+	// Threads in _flush() waiting for another thread's flush to end.
+	uint32_t flush_awaiters = 0;
 	WorkerThreadPool::TaskID pump_task_id = WorkerThreadPool::INVALID_TASK_ID;
 	uint64_t flush_read_ptr = 0;
 	std::atomic<bool> pending{ false };
+	// The pump was woken since the queue was last emptied.
+	bool pump_notified = false;
+	// The pump is polling the queue after emptying it (flush_all_lingering), and needs no wake.
+	bool pump_lingering = false;
 
 	template <typename T, typename... Args>
 	_FORCE_INLINE_ void create_command(Args &&...p_args) {
@@ -138,7 +147,11 @@ class CommandQueueMT {
 		MutexLock mlock(mutex);
 		create_command<T>(std::forward<Args>(args)...);
 
-		if (pump_task_id != WorkerThreadPool::INVALID_TASK_ID) {
+		// The pump flushes until the queue is empty, so it is woken once per batch: waking it
+		// takes the thread pool's lock, and was paid on every command (each canvas item
+		// transform in a frame).
+		if (pump_task_id != WorkerThreadPool::INVALID_TASK_ID && !pump_notified) {
+			pump_notified = true;
 			WorkerThreadPool::get_singleton()->notify_yield_over(pump_task_id);
 		}
 
@@ -168,11 +181,16 @@ class CommandQueueMT {
 		MutexLock lock(mutex);
 
 		if (unlikely(flush_read_ptr)) {
-			// Another thread is flushing.
-			lock.temp_unlock(); // Not really temp.
-			sync();
-			flushing = false;
-			return;
+			// Another thread is flushing. Wait for its flush to end, then run what it left.
+			// Queueing a sync command for it instead (as this used to) trusts that thread to
+			// flush once more, and a physics server's thread does not while the main thread
+			// holds the server: if its flush ended before the command was queued, the main
+			// thread waited forever.
+			flush_awaiters++;
+			do {
+				sync_cond_var.wait(lock);
+			} while (flush_read_ptr);
+			flush_awaiters--;
 		}
 
 		alignas(uint64_t) char cmd_local_mem[MAX_COMMAND_SIZE];
@@ -207,6 +225,11 @@ class CommandQueueMT {
 		command_mem.clear();
 		pending.store(false);
 		flush_read_ptr = 0;
+		pump_notified = pump_lingering;
+
+		if (unlikely(flush_awaiters)) {
+			sync_cond_var.notify_all();
+		}
 
 		_prevent_sync_wraparound();
 
@@ -226,6 +249,9 @@ class CommandQueueMT {
 	void _no_op() {}
 
 public:
+	// How long the pump polls an emptied queue before waiting again (flush_all_lingering), 0 for not at all.
+	inline static std::atomic<uint32_t> pump_linger_usec{ 200 };
+
 	template <typename T, typename M, typename... Args>
 	void push(T *p_instance, M p_method, Args &&...p_args) {
 		// Standard command, no sync.
@@ -258,6 +284,54 @@ public:
 
 	void flush_all() {
 		_flush();
+	}
+
+	// The pump's flush. A main thread queues its commands one by one while the pump empties the
+	// queue faster, so a pump that waits again as soon as the queue is empty is woken for nearly
+	// every command, and each wake takes the thread pool's lock on the pushing thread. After
+	// emptying the queue the pump keeps polling it for p_linger_usec, and pushes in that time
+	// do not wake it.
+	void flush_all_lingering(uint64_t p_linger_usec) {
+		if (p_linger_usec == 0) {
+			_flush();
+			return;
+		}
+		using Clock = std::chrono::steady_clock;
+		{
+			MutexLock lock(mutex);
+			pump_lingering = true;
+			pump_notified = true;
+		}
+		while (true) {
+			_flush();
+			const Clock::time_point until = Clock::now() + std::chrono::microseconds(p_linger_usec);
+			while (!pending.load() && Clock::now() < until) {
+				std::this_thread::yield();
+			}
+			if (pending.load()) {
+				continue;
+			}
+			MutexLock lock(mutex);
+			if (pending.load()) {
+				continue;
+			}
+			pump_lingering = false;
+			pump_notified = false;
+			break;
+		}
+	}
+
+	// Wakes the pump if commands are queued. A pump that can wake and leave the queue as it is
+	// (a physics server's thread while the main thread holds the server) spends the one wake a
+	// batch gets (see _push_internal), and no later push wakes it again: whoever lets it flush
+	// again calls this.
+	void wake_pump_if_pending() {
+		MutexLock lock(mutex);
+		if (pump_task_id == WorkerThreadPool::INVALID_TASK_ID || !pending.load()) {
+			return;
+		}
+		pump_notified = true;
+		WorkerThreadPool::get_singleton()->notify_yield_over(pump_task_id);
 	}
 
 	void sync() {

@@ -31,6 +31,7 @@
 #include "rendering_server_default.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "renderer_canvas_cull.h"
@@ -412,7 +413,7 @@ void RenderingServerDefault::_thread_loop() {
 
 	while (!exit) {
 		WorkerThreadPool::get_singleton()->yield();
-		command_queue.flush_all();
+		command_queue.flush_all_lingering(CommandQueueMT::pump_linger_usec.load(std::memory_order_relaxed));
 	}
 
 	DisplayServer::get_singleton()->release_rendering_thread();
@@ -431,8 +432,15 @@ void RenderingServerDefault::_thread_loop_takeover() {
 	_thread_loop();
 }
 
+void RenderingServerDefault::_update_pump_linger() {
+	// How long the render thread polls its emptied command queue before waiting again (0: not at all).
+	CommandQueueMT::pump_linger_usec.store((uint32_t)MAX(0, (int)ProjectSettings::get_singleton()->get_setting("rendering/driver/threads/pump_linger_usec", 200)));
+}
+
 void RenderingServerDefault::_promote_to_threaded() {
 	print_verbose("RenderingServerWrapMT: Starting render thread");
+
+	_update_pump_linger();
 
 	// Run what other threads queued up while rendering was on this thread.
 	command_queue.flush_all();
@@ -567,6 +575,7 @@ RenderingServerDefault::RenderingServerDefault(bool p_create_thread) {
 	RenderingServer::init();
 
 	create_thread = p_create_thread;
+	_update_pump_linger();
 }
 
 RenderingServerDefault::~RenderingServerDefault() {

@@ -85,6 +85,7 @@ class RenderingServerDefault : public RenderingServer {
 	void _thread_exit();
 	void _thread_loop();
 	void _thread_loop_takeover();
+	void _update_pump_linger();
 
 	void _promote_to_threaded();
 	void _demote_from_threaded();
