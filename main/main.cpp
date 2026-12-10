@@ -49,6 +49,7 @@
 #include "core/io/resource_loader.h"
 #include "core/object/message_queue.h"
 #include "core/object/script_language.h"
+#include "core/os/main_loop_watchdog.h"
 #include "core/os/os.h"
 #include "core/os/time.h"
 #include "core/profiling/profiling.h"
@@ -676,6 +677,9 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("--disable-vsync", "Forces disabling of vertical synchronization, even if enabled in the project settings. Does not override driver-level V-Sync enforcement.\n");
 	print_help_option("--disable-render-loop", "Disable render loop so rendering only occurs when called explicitly from script.\n");
 	print_help_option("--disable-crash-handler", "Disable crash handler when supported by the platform code.\n");
+	print_help_option("--no-stall-watchdog", "Disable the main loop stall watchdog.\n");
+	print_help_option("--test-main-loop-stall=<seconds>", "Busy-block the main thread once, shortly after the stall watchdog starts, to test it.\n");
+	print_help_option("--test-main-loop-stall-wait=<seconds>", "Like --test-main-loop-stall, but block in a sleep instead of a busy loop.\n");
 	print_help_option("--fixed-fps <fps>", "Force a fixed number of frames per second. This setting disables real-time synchronization.\n");
 	print_help_option("--delta-smoothing <enable>", "Enable or disable frame delta smoothing [\"enable\", \"disable\"].\n");
 	print_help_option("--print-fps", "Print the frames per second to the stdout.\n");
@@ -1960,6 +1964,12 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			profile_gpu = true;
 		} else if (arg == "--disable-crash-handler") {
 			OS::get_singleton()->disable_crash_handler();
+		} else if (arg == "--no-stall-watchdog") {
+			MainLoopWatchdog::set_allowed(false);
+		} else if (arg.begins_with("--test-main-loop-stall=")) {
+			MainLoopWatchdog::set_test_stall(arg.get_slicec('=', 1).to_float(), false);
+		} else if (arg.begins_with("--test-main-loop-stall-wait=")) {
+			MainLoopWatchdog::set_test_stall(arg.get_slicec('=', 1).to_float(), true);
 		} else if (arg == "--skip-breakpoints") {
 			skip_breakpoints = true;
 		} else if (I->get() == "--ignore-error-breaks") {
@@ -2230,6 +2240,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	Engine::get_singleton()->set_max_physics_steps_per_frame(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/max_physics_steps_per_frame", PROPERTY_HINT_RANGE, "1,100,1"), 8));
 	Engine::get_singleton()->set_physics_jitter_fix(GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/common/physics_jitter_fix", PROPERTY_HINT_RANGE, "0,2,0.001,or_greater"), 0.5));
 	Engine::get_singleton()->set_max_fps(GLOBAL_DEF(PropertyInfo(Variant::INT, "application/run/max_fps", PROPERTY_HINT_RANGE, "0,1000,1"), 0));
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "application/run/stall_watchdog_timeout_sec", PROPERTY_HINT_RANGE, "0,600,0.1,or_greater,suffix:s"), 15.0);
 	if (max_fps >= 0) {
 		Engine::get_singleton()->set_max_fps(max_fps);
 	}
@@ -3348,6 +3359,10 @@ Error Main::setup2(bool p_show_boot_logo) {
 #endif // PHYSICS_2D_DISABLED
 
 			return err;
+		}
+
+		if (init_quiet_window || display_server->get_name() == NULL_DISPLAY_DRIVER) {
+			MainLoopWatchdog::set_allowed(false);
 		}
 
 #ifdef TOOLS_ENABLED
@@ -4862,6 +4877,7 @@ bool Main::iteration() {
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
 	iterating++;
+	MainLoopWatchdog::frame_tick();
 
 	const uint64_t ticks = OS::get_singleton()->get_ticks_usec();
 	Engine::get_singleton()->_frame_ticks = ticks;
@@ -5107,6 +5123,10 @@ bool Main::iteration() {
 	}
 #endif
 
+	if (exit) {
+		MainLoopWatchdog::stop_if_running();
+	}
+
 	if (fixed_fps != -1) {
 		return exit;
 	}
@@ -5159,6 +5179,8 @@ void Main::cleanup(bool p_force) {
 	if (!p_force) {
 		ERR_FAIL_COND(!_start_success);
 	}
+
+	MainLoopWatchdog::stop_if_running();
 
 	// Printing in the usual way can become problematic during/after cleanup.
 	CoreGlobals::print_ready = false;

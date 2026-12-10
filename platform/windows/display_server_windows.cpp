@@ -40,6 +40,7 @@
 #include "core/io/marshalls.h"
 #include "core/io/xml_parser.h"
 #include "core/os/main_loop.h"
+#include "core/os/main_loop_watchdog.h"
 #include "core/version.h"
 #include "drivers/png/png_driver_common.h"
 #include "main/main.h"
@@ -6259,6 +6260,12 @@ LRESULT DisplayServerWindows::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 		}
 	}
 
+	if (uMsg == WM_NCLBUTTONDOWN || uMsg == WM_NCRBUTTONDOWN || uMsg == WM_SYSCOMMAND) {
+		MainLoopWatchdog::begin_platform_modal();
+		const LRESULT result = DefWindowProcW(hWnd, uMsg, wParam, lParam);
+		MainLoopWatchdog::end_platform_modal();
+		return result;
+	}
 	return DefWindowProcW(hWnd, uMsg, wParam, lParam);
 }
 

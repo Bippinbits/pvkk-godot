@@ -33,6 +33,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/script_language.h"
 #include "core/os/main_loop.h"
+#include "core/os/main_loop_watchdog.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
 #include "core/version.h"
@@ -40,6 +41,7 @@
 
 #ifdef CRASH_HANDLER_EXCEPTION
 
+#include <psapi.h>
 #include <wchar.h>
 #include <cstdlib>
 
@@ -235,15 +237,56 @@ static void dump_backtrace(EXCEPTION_POINTERS *ep) {
 
 #ifndef TOOLS_ENABLED
 
-static void launch_crash_reporter() {
+typedef LONG(NTAPI *LdrLockLoaderLockFn)(ULONG p_flags, ULONG *r_disposition, PVOID *r_cookie);
+typedef LONG(NTAPI *LdrUnlockLoaderLockFn)(ULONG p_flags, PVOID p_cookie);
+static constexpr ULONG LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY = 0x2;
+static constexpr ULONG LDR_LOCK_LOADER_LOCK_DISPOSITION_LOCK_ACQUIRED = 1;
+
+static LdrLockLoaderLockFn ldr_lock_loader_lock = nullptr;
+static LdrUnlockLoaderLockFn ldr_unlock_loader_lock = nullptr;
+
+static bool loader_lock_held_by_other_thread() {
+	if (!ldr_lock_loader_lock || !ldr_unlock_loader_lock) {
+		return false;
+	}
+	ULONG disposition = 0;
+	PVOID cookie = nullptr;
+	if (ldr_lock_loader_lock(LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY, &disposition, &cookie) < 0) {
+		return false;
+	}
+	if (disposition != LDR_LOCK_LOADER_LOCK_DISPOSITION_LOCK_ACQUIRED) {
+		return true;
+	}
+	ldr_unlock_loader_lock(0, cookie);
+	return false;
+}
+
+static WCHAR crash_reporter_exe_path[MAX_PATH] = {};
+static volatile LONG crash_reporter_launched = 0;
+
+static void launch_crash_reporter(bool p_from_stall) {
 	const WCHAR *own_cmdline = GetCommandLineW();
 	if (own_cmdline != nullptr && wcsstr(own_cmdline, L"--crash_report") != nullptr) {
 		return;
 	}
 
 	WCHAR exe_path[MAX_PATH];
-	const DWORD exe_len = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-	if (exe_len == 0 || exe_len >= MAX_PATH) {
+	if (crash_reporter_exe_path[0] != 0) {
+		wcscpy_s(exe_path, crash_reporter_exe_path);
+	} else {
+		if (p_from_stall) {
+			return;
+		}
+		const DWORD exe_len = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+		if (exe_len == 0 || exe_len >= MAX_PATH) {
+			return;
+		}
+	}
+
+	if (p_from_stall && loader_lock_held_by_other_thread()) {
+		return;
+	}
+	if (InterlockedExchange(&crash_reporter_launched, 1) != 0) {
 		return;
 	}
 
@@ -262,7 +305,7 @@ static void launch_crash_reporter() {
 
 #endif // !TOOLS_ENABLED
 
-DWORD CrashHandlerException(EXCEPTION_POINTERS *ep) {
+static DWORD crash_handler_report(EXCEPTION_POINTERS *ep, bool p_from_stall) {
 	if (OS::get_singleton() == nullptr || OS::get_singleton()->is_disable_crash_handler() || IsDebuggerPresent()) {
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
@@ -272,7 +315,7 @@ DWORD CrashHandlerException(EXCEPTION_POINTERS *ep) {
 	}
 
 	// Tell MainLoop about the crash. This can be handled by users too in Node.
-	if (OS::get_singleton()->get_main_loop()) {
+	if (!p_from_stall && OS::get_singleton()->get_main_loop()) {
 		OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_CRASH);
 	}
 
@@ -283,11 +326,236 @@ DWORD CrashHandlerException(EXCEPTION_POINTERS *ep) {
 #endif
 
 #ifndef TOOLS_ENABLED
-	launch_crash_reporter();
+	launch_crash_reporter(p_from_stall);
 #endif
 
 	// Pass the exception to the OS
 	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+DWORD CrashHandlerException(EXCEPTION_POINTERS *ep) {
+	return crash_handler_report(ep, false);
+}
+
+static constexpr DWORD MAIN_LOOP_STALL_EXCEPTION = 0xE57A11ED;
+static constexpr DWORD STALL_HIJACK_WAIT_MS = 5000;
+static constexpr DWORD STALL_MAIN_CRASH_WAIT_MS = 30000;
+
+static HANDLE stall_main_thread = nullptr;
+static DWORD stall_main_thread_id = 0;
+static ULONG_PTR stall_main_stack_low = 0;
+static ULONG_PTR stall_main_stack_high = 0;
+static CONTEXT stall_main_context;
+static volatile LONG stall_stub_entered = 0;
+static double stall_seconds = 0.0;
+static EXCEPTION_RECORD stall_record;
+static CONTEXT stall_crash_context;
+static EXCEPTION_POINTERS stall_pointers;
+
+static void stall_build_pointers(const CONTEXT *p_context) {
+	stall_crash_context = *p_context;
+	stall_record = {};
+	stall_record.ExceptionCode = MAIN_LOOP_STALL_EXCEPTION;
+	stall_record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+#if defined(_M_X64)
+	stall_record.ExceptionAddress = (PVOID)stall_crash_context.Rip;
+#endif
+	stall_record.NumberParameters = 1;
+	stall_record.ExceptionInformation[0] = (ULONG_PTR)(stall_seconds * 1000.0);
+	stall_pointers.ExceptionRecord = &stall_record;
+	stall_pointers.ContextRecord = &stall_crash_context;
+}
+
+static void stall_crash_current_thread(bool p_main_thread) {
+	if (p_main_thread) {
+		crash_handler_report(&stall_pointers, true);
+	}
+#ifndef TOOLS_ENABLED
+	else if (!OS::get_singleton()->is_disable_crash_handler() && !IsDebuggerPresent()) {
+		launch_crash_reporter(true);
+	}
+#endif
+
+	UnhandledExceptionFilter(&stall_pointers);
+	TerminateProcess(GetCurrentProcess(), MAIN_LOOP_STALL_EXCEPTION);
+}
+
+static LONG stall_stub_filter() {
+	UnhandledExceptionFilter(&stall_pointers);
+	TerminateProcess(GetCurrentProcess(), MAIN_LOOP_STALL_EXCEPTION);
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static void stall_hijack_stub() {
+	InterlockedExchange(&stall_stub_entered, 1);
+	__try {
+		stall_crash_current_thread(true);
+	} __except (stall_stub_filter()) {
+	}
+	TerminateProcess(GetCurrentProcess(), MAIN_LOOP_STALL_EXCEPTION);
+}
+
+#if defined(_M_X64)
+static int stall_unwind(CONTEXT *p_context, uint64_t *r_frames, int p_max) {
+	volatile int count = 0;
+	__try {
+		while (count < p_max && p_context->Rip != 0) {
+			r_frames[count] = p_context->Rip;
+			count = count + 1;
+			const DWORD64 rsp = p_context->Rsp;
+			if (rsp < stall_main_stack_low || rsp >= stall_main_stack_high) {
+				break;
+			}
+			DWORD64 image_base = 0;
+			PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(p_context->Rip, &image_base, nullptr);
+			if (function) {
+				PVOID handler_data = nullptr;
+				DWORD64 establisher_frame = 0;
+				RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, p_context->Rip, function, p_context, &handler_data, &establisher_frame, nullptr);
+			} else {
+				p_context->Rip = *(DWORD64 *)rsp;
+				p_context->Rsp = rsp + 8;
+			}
+			if (p_context->Rsp <= rsp) {
+				break;
+			}
+		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+	return count;
+}
+#endif
+
+static int stall_capture_main_thread(uint64_t *r_frames, int p_max) {
+	int count = 0;
+#if defined(_M_X64)
+	if (!stall_main_thread) {
+		return 0;
+	}
+	if (SuspendThread(stall_main_thread) != (DWORD)-1) {
+		CONTEXT context = {};
+		context.ContextFlags = CONTEXT_FULL;
+		if (GetThreadContext(stall_main_thread, &context)) {
+			count = stall_unwind(&context, r_frames, p_max);
+		}
+		ResumeThread(stall_main_thread);
+	}
+#endif
+	return count;
+}
+
+static String stall_describe_frames(const uint64_t *p_frames, int p_count) {
+	String result;
+	for (int i = 0; i < p_count; i++) {
+		MEMORY_BASIC_INFORMATION info = {};
+		WCHAR path[MAX_PATH];
+		result += "\n  ";
+		if (VirtualQuery((LPCVOID)p_frames[i], &info, sizeof(info)) == sizeof(info) && info.Type == MEM_IMAGE && info.AllocationBase && GetMappedFileNameW(GetCurrentProcess(), info.AllocationBase, path, MAX_PATH)) {
+			result += String::utf16((const char16_t *)path).get_file() + "+0x" + String::num_uint64(p_frames[i] - (uint64_t)info.AllocationBase, 16);
+		} else {
+			result += "0x" + String::num_uint64(p_frames[i], 16);
+		}
+	}
+	return result;
+}
+
+static bool stall_hijack_main_thread() {
+#if defined(_M_X64)
+	if (SuspendThread(stall_main_thread) == (DWORD)-1) {
+		return false;
+	}
+	stall_main_context = {};
+	stall_main_context.ContextFlags = CONTEXT_FULL;
+	if (!GetThreadContext(stall_main_thread, &stall_main_context)) {
+		ResumeThread(stall_main_thread);
+		return false;
+	}
+	stall_build_pointers(&stall_main_context);
+	CONTEXT redirected = stall_main_context;
+	redirected.Rsp = ((stall_main_context.Rsp - 256) & ~(DWORD64)15) - 8;
+	redirected.Rip = (DWORD64)&stall_hijack_stub;
+	redirected.EFlags &= ~(DWORD)0x500;
+	redirected.MxCsr = 0x1F80;
+	redirected.FltSave.MxCsr = 0x1F80;
+	const bool redirected_ok = SetThreadContext(stall_main_thread, &redirected);
+	ResumeThread(stall_main_thread);
+	if (!redirected_ok) {
+		return false;
+	}
+
+	for (DWORD waited = 0; waited < STALL_HIJACK_WAIT_MS && !stall_stub_entered; waited += 50) {
+		Sleep(50);
+	}
+	if (stall_stub_entered || SuspendThread(stall_main_thread) == (DWORD)-1) {
+		return true;
+	}
+	CONTEXT current = {};
+	current.ContextFlags = CONTEXT_CONTROL;
+	const bool pending = !stall_stub_entered && GetThreadContext(stall_main_thread, &current) && current.Rip == redirected.Rip;
+	if (pending) {
+		SetThreadContext(stall_main_thread, &stall_main_context);
+	}
+	ResumeThread(stall_main_thread);
+	return !pending;
+#else
+	return false;
+#endif
+}
+
+static bool stall_is_debugger_attached() {
+	return IsDebuggerPresent();
+}
+
+static bool stall_is_main_thread_modal() {
+	if (!stall_main_thread_id) {
+		return false;
+	}
+	GUITHREADINFO info = {};
+	info.cbSize = sizeof(info);
+	if (!GetGUIThreadInfo(stall_main_thread_id, &info)) {
+		return false;
+	}
+	return (info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE | GUI_INMOVESIZE)) != 0;
+}
+
+static void stall_trigger_crash(double p_stalled_sec, const String &p_message) {
+	(void)p_message;
+	stall_seconds = p_stalled_sec;
+	if (stall_main_thread && !IsDebuggerPresent() && stall_hijack_main_thread()) {
+		Sleep(STALL_MAIN_CRASH_WAIT_MS);
+	}
+	CONTEXT context = {};
+	RtlCaptureContext(&context);
+	stall_build_pointers(&context);
+	stall_crash_current_thread(false);
+}
+
+static void stall_watchdog_initialize() {
+	if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &stall_main_thread, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0)) {
+		stall_main_thread = nullptr;
+	}
+	stall_main_thread_id = GetCurrentThreadId();
+	GetCurrentThreadStackLimits(&stall_main_stack_low, &stall_main_stack_high);
+
+#ifndef TOOLS_ENABLED
+	HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	if (ntdll) {
+		ldr_lock_loader_lock = (LdrLockLoaderLockFn)(void *)GetProcAddress(ntdll, "LdrLockLoaderLock");
+		ldr_unlock_loader_lock = (LdrUnlockLoaderLockFn)(void *)GetProcAddress(ntdll, "LdrUnlockLoaderLock");
+	}
+	const DWORD exe_len = GetModuleFileNameW(nullptr, crash_reporter_exe_path, MAX_PATH);
+	if (exe_len == 0 || exe_len >= MAX_PATH) {
+		crash_reporter_exe_path[0] = 0;
+	}
+#endif
+
+	MainLoopWatchdog::PlatformHooks hooks;
+	hooks.is_debugger_attached = stall_is_debugger_attached;
+	hooks.is_main_thread_modal = stall_is_main_thread_modal;
+	hooks.capture_main_thread = stall_capture_main_thread;
+	hooks.describe_frames = stall_describe_frames;
+	hooks.trigger_crash = stall_trigger_crash;
+	MainLoopWatchdog::set_platform_hooks(hooks);
 }
 #endif
 
@@ -307,4 +575,7 @@ void CrashHandler::disable() {
 }
 
 void CrashHandler::initialize() {
+#ifdef CRASH_HANDLER_EXCEPTION
+	stall_watchdog_initialize();
+#endif
 }
