@@ -38,6 +38,8 @@
 #include "rendering_shader_container_d3d12.h"
 #include "servers/rendering/rendering_device_driver.h"
 
+#include <atomic>
+
 #if !defined(_MSC_VER) && !defined(__REQUIRED_RPCNDR_H_VERSION__)
 // Match current version used by MinGW, MSVC and Direct3D 12 headers use 500.
 #define __REQUIRED_RPCNDR_H_VERSION__ 475
@@ -134,6 +136,7 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 	RenderingContextDriver::Device context_device;
 	Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	std::atomic_bool device_removed_reported = false;
 	DeviceLimits device_limits;
 	RDD::Capabilities device_capabilities;
 	uint32_t feature_level = 0; // Major * 10 + minor.
@@ -208,6 +211,8 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 
 	static void STDMETHODCALLTYPE _debug_message_func(D3D12_MESSAGE_CATEGORY p_category, D3D12_MESSAGE_SEVERITY p_severity, D3D12_MESSAGE_ID p_id, LPCSTR p_description, void *p_context);
 
+	void _report_device_removed();
+	String _get_video_memory_info();
 	void _check_fatal_result(HRESULT p_result);
 	bool _succeeded(HRESULT p_result);
 	bool _failed(HRESULT p_result);

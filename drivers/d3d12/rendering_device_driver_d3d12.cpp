@@ -5906,6 +5906,103 @@ bool RenderingDeviceDriverD3D12::is_in_developer_mode() {
 	return (value != 0);
 }
 
+// Not available in MinGW import libraries, so defined here like the CLSIDs in the context driver.
+static const GUID CLSID_D3D12DeviceRemovedExtendedDataGodot = { 0x4a75bbc4, 0x9ff4, 0x4ad8, { 0x9f, 0x18, 0xab, 0xae, 0x84, 0xdc, 0x5f, 0xf2 } };
+
+static const char *_dred_allocation_type_name(D3D12_DRED_ALLOCATION_TYPE p_type) {
+	switch (p_type) {
+		case D3D12_DRED_ALLOCATION_TYPE_RESOURCE:
+			return "resource";
+		case D3D12_DRED_ALLOCATION_TYPE_HEAP:
+			return "heap";
+		case D3D12_DRED_ALLOCATION_TYPE_DESCRIPTOR_HEAP:
+			return "descriptor heap";
+		case D3D12_DRED_ALLOCATION_TYPE_PIPELINE_STATE:
+			return "pipeline state";
+		case D3D12_DRED_ALLOCATION_TYPE_COMMAND_LIST:
+			return "command list";
+		case D3D12_DRED_ALLOCATION_TYPE_COMMAND_ALLOCATOR:
+			return "command allocator";
+		default:
+			return "other";
+	}
+}
+
+static String _dred_allocation_list(const D3D12_DRED_ALLOCATION_NODE1 *p_node) {
+	String list;
+	int count = 0;
+	for (; p_node != nullptr; p_node = p_node->pNext) {
+		if (count < 6) {
+			String name = p_node->ObjectNameW ? String(p_node->ObjectNameW) : (p_node->ObjectNameA ? String(p_node->ObjectNameA) : String());
+			list += vformat(" %s(%d)%s", _dred_allocation_type_name(p_node->AllocationType), (int)p_node->AllocationType, name.is_empty() ? String() : " \"" + name + "\"");
+		}
+		count++;
+	}
+	return vformat("%d:%s", count, list);
+}
+
+String RenderingDeviceDriverD3D12::_get_video_memory_info() {
+	ComPtr<IDXGIAdapter3> adapter_3;
+	if (adapter == nullptr || FAILED(adapter.As(&adapter_3))) {
+		return String();
+	}
+	DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
+	DXGI_QUERY_VIDEO_MEMORY_INFO non_local = {};
+	adapter_3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+	adapter_3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &non_local);
+	return vformat(" Video memory: local %d/%d MiB, shared %d/%d MiB.", (int64_t)(local.CurrentUsage >> 20), (int64_t)(local.Budget >> 20), (int64_t)(non_local.CurrentUsage >> 20), (int64_t)(non_local.Budget >> 20));
+}
+
+// Called where a D3D12 call fails. Once the device is gone every later call fails too, so the
+// cause is only printed once: the removal reason, the GPU page fault (an address the GPU read
+// after it was freed, recorded by DRED), and how much video memory was in use.
+void RenderingDeviceDriverD3D12::_report_device_removed() {
+	const HRESULT reason = device->GetDeviceRemovedReason();
+	if (reason == S_OK || device_removed_reported.exchange(true)) {
+		return;
+	}
+
+	const char *reason_name = "unknown";
+	switch (reason) {
+		case DXGI_ERROR_DEVICE_HUNG:
+			reason_name = "DEVICE_HUNG";
+			break;
+		case DXGI_ERROR_DEVICE_REMOVED:
+			reason_name = "DEVICE_REMOVED";
+			break;
+		case DXGI_ERROR_DEVICE_RESET:
+			reason_name = "DEVICE_RESET";
+			break;
+		case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+			reason_name = "DRIVER_INTERNAL_ERROR";
+			break;
+		case DXGI_ERROR_INVALID_CALL:
+			reason_name = "INVALID_CALL";
+			break;
+		case E_OUTOFMEMORY:
+			reason_name = "E_OUTOFMEMORY";
+			break;
+	}
+	String message = vformat("D3D12 device removed, reason 0x%08ux (%s).", (uint64_t)reason, reason_name);
+
+	ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
+	D3D12_DRED_PAGE_FAULT_OUTPUT1 page_fault = {};
+	if (SUCCEEDED(device.As(&dred)) && SUCCEEDED(dred->GetPageFaultAllocationOutput1(&page_fault))) {
+		if (page_fault.PageFaultVA != 0) {
+			message += vformat(" GPU page fault at 0x%016ux, allocations there: existing %s, recently freed %s.", (uint64_t)page_fault.PageFaultVA,
+					_dred_allocation_list(page_fault.pHeadExistingAllocationNode), _dred_allocation_list(page_fault.pHeadRecentFreedAllocationNode));
+		} else {
+			message += " No GPU page fault.";
+		}
+	} else {
+		message += " No DRED data.";
+	}
+
+	message += _get_video_memory_info();
+
+	ERR_PRINT(message);
+}
+
 Error RenderingDeviceDriverD3D12::_initialize_device() {
 	HRESULT res;
 
@@ -5941,6 +6038,22 @@ Error RenderingDeviceDriverD3D12::_initialize_device() {
 	}
 
 	ID3D12DeviceFactory *device_factory = context_driver->device_factory_get();
+
+	// DRED page fault tracking must be on before the device exists. It is cheap (no breadcrumbs)
+	// and is what tells a GPU use-after-free apart from a hang when the device is removed.
+	ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred_settings;
+	if (device_factory != nullptr) {
+		device_factory->GetConfigurationInterface(CLSID_D3D12DeviceRemovedExtendedDataGodot, IID_PPV_ARGS(&dred_settings));
+	} else {
+		PFN_D3D12_GET_DEBUG_INTERFACE d3d_D3D12GetDebugInterface = (PFN_D3D12_GET_DEBUG_INTERFACE)(void *)GetProcAddress(context_driver->lib_d3d12, "D3D12GetDebugInterface");
+		if (d3d_D3D12GetDebugInterface) {
+			d3d_D3D12GetDebugInterface(IID_PPV_ARGS(&dred_settings));
+		}
+	}
+	if (dred_settings) {
+		dred_settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+	}
+
 	if (device_factory != nullptr) {
 		res = device_factory->CreateDevice(adapter.Get(), requested_feature_level, IID_PPV_ARGS(device.GetAddressOf()));
 	} else {
@@ -6340,8 +6453,7 @@ void RenderingDeviceDriverD3D12::_check_fatal_result(HRESULT p_result) {
 
 	if (p_result == DXGI_ERROR_DEVICE_REMOVED) {
 		if (device != nullptr) {
-			HRESULT reason = device->GetDeviceRemovedReason();
-			ERR_PRINT("D3D12 Device was removed. Reason: " + vformat("0x%08ux", (uint64_t)(reason)) + ".");
+			_report_device_removed();
 		} else {
 			ERR_PRINT("D3D12 Device was removed but no device was available.");
 		}
