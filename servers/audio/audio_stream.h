@@ -78,6 +78,11 @@ public:
 class AudioStreamPlayback : public RefCounted {
 	GDCLASS(AudioStreamPlayback, RefCounted);
 
+	friend class AudioServer;
+	// AudioServer's playback list node of this playback's latest start, while it is in the
+	// list: AudioServer finds it without walking the list of every playing playback.
+	std::atomic<void *> audio_server_list_node{ nullptr };
+
 protected:
 	static void _bind_methods();
 	PackedVector2Array _mix_audio_bind(float p_rate_scale, int p_frames);

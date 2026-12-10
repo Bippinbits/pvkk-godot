@@ -340,7 +340,7 @@ private:
 	void _mix_step_for_channel(AudioFrame *p_out_buf, AudioFrame *p_source_buf, AudioFrame p_vol_start, AudioFrame p_vol_final, float p_attenuation_filter_cutoff_hz, float p_highshelf_gain, AudioFilterSW::Processor *p_processor_l, AudioFilterSW::Processor *p_processor_r);
 
 	// Should only be called on the main thread.
-	AudioStreamPlaybackListNode *_find_playback_list_node(Ref<AudioStreamPlayback> p_playback);
+	AudioStreamPlaybackListNode *_find_playback_list_node(const Ref<AudioStreamPlayback> &p_playback);
 
 	struct CallbackItem {
 		AudioCallback callback;

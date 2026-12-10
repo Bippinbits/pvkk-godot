@@ -164,6 +164,15 @@ public:
 		while (true) {
 			Iterator prev = begin();
 			SafeListNode *expected_head = prev.cursor;
+			if (expected_head == p_iterator.cursor) {
+				// The head has no node before it: without this, the walk below went through the
+				// whole list looking for one first. Erasing a list from its head while iterating
+				// it (AudioServer's bus details graveyards, every frame) cost its length squared.
+				if (head.compare_exchange_strong(/* expected= */ expected_head, /* new= */ p_iterator.cursor->next.load())) {
+					break;
+				}
+				continue;
+			}
 			for (; prev != end(); ++prev) {
 				if (prev.cursor && prev.cursor->next == p_iterator.cursor) {
 					break;

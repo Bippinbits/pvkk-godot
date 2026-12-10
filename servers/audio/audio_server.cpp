@@ -708,7 +708,14 @@ void AudioServer::_mix_step_for_channel(AudioFrame *p_out_buf, AudioFrame *p_sou
 	}
 }
 
-AudioServer::AudioStreamPlaybackListNode *AudioServer::_find_playback_list_node(Ref<AudioStreamPlayback> p_playback) {
+AudioServer::AudioStreamPlaybackListNode *AudioServer::_find_playback_list_node(const Ref<AudioStreamPlayback> &p_playback) {
+	if (p_playback.is_valid()) {
+		// The node of its latest start, the first the walk below would find.
+		AudioStreamPlaybackListNode *node = static_cast<AudioStreamPlaybackListNode *>(p_playback->audio_server_list_node.load(std::memory_order_acquire));
+		if (node) {
+			return node;
+		}
+	}
 	for (AudioStreamPlaybackListNode *playback_list_node : playback_list) {
 		if (playback_list_node->stream_playback == p_playback) {
 			return playback_list_node;
@@ -726,6 +733,8 @@ void AudioServer::_delete_stream_playback(Ref<AudioStreamPlayback> p_playback) {
 }
 
 void AudioServer::_delete_stream_playback_list_node(AudioStreamPlaybackListNode *p_playback_node) {
+	void *expected = p_playback_node;
+	p_playback_node->stream_playback->audio_server_list_node.compare_exchange_strong(expected, nullptr);
 	// Remove the playback from the list, registering a destructor to be run on the main thread.
 	playback_list.erase(p_playback_node, [](AudioStreamPlaybackListNode *p) {
 		delete p->prev_bus_details;
@@ -1277,6 +1286,9 @@ void AudioServer::start_playback_stream(Ref<AudioStreamPlayback> p_playback, con
 
 	playback_node->state.store(AudioStreamPlaybackListNode::PLAYING);
 
+	// Cached before the insert: once the node is in the list the mixer may finish and delete it,
+	// and its delete clears the cache only if the cache already holds it.
+	p_playback->audio_server_list_node.store(playback_node, std::memory_order_release);
 	playback_list.insert(playback_node);
 }
 
@@ -1336,26 +1348,51 @@ void AudioServer::set_playback_bus_volumes_linear(Ref<AudioStreamPlayback> p_pla
 	if (!playback_node) {
 		return;
 	}
-	AudioStreamPlaybackBusDetails *old_bus_details, *new_bus_details = new AudioStreamPlaybackBusDetails();
+	AudioStreamPlaybackBusDetails details;
 
 	int idx = 0;
-	for (KeyValue<StringName, Vector<AudioFrame>> pair : p_bus_volumes) {
+	for (const KeyValue<StringName, Vector<AudioFrame>> &pair : p_bus_volumes) {
 		if (idx >= MAX_BUSES_PER_PLAYBACK) {
 			break;
 		}
 		if (pair.value.size() < channel_count || pair.value.size() != MAX_CHANNELS_PER_BUS) {
-			delete new_bus_details;
 			ERR_FAIL();
 		}
 
-		new_bus_details->bus_active[idx] = true;
-		new_bus_details->bus[idx] = pair.key;
+		details.bus_active[idx] = true;
+		details.bus[idx] = pair.key;
 		for (int channel_idx = 0; channel_idx < MAX_CHANNELS_PER_BUS; channel_idx++) {
-			new_bus_details->volume[idx][channel_idx] = pair.value[channel_idx];
+			details.volume[idx][channel_idx] = pair.value[channel_idx];
 		}
 		idx++;
 	}
 
+	// AudioStreamPlayer2D and 3D send their volumes at every mix, mostly unchanged: the mixer
+	// copies the details it reads, so the same ones again need no new record (and no old one
+	// for the graveyards to free).
+	const AudioStreamPlaybackBusDetails *current_bus_details = playback_node->bus_details.load();
+	if (current_bus_details) {
+		bool same = true;
+		for (int i = 0; i < MAX_BUSES_PER_PLAYBACK && same; i++) {
+			if (details.bus_active[i] != current_bus_details->bus_active[i] || details.bus[i] != current_bus_details->bus[i]) {
+				same = false;
+				break;
+			}
+			for (int j = 0; j < MAX_CHANNELS_PER_BUS; j++) {
+				const AudioFrame &a = details.volume[i][j];
+				const AudioFrame &b = current_bus_details->volume[i][j];
+				if (a.left != b.left || a.right != b.right) {
+					same = false;
+					break;
+				}
+			}
+		}
+		if (same) {
+			return;
+		}
+	}
+
+	AudioStreamPlaybackBusDetails *old_bus_details, *new_bus_details = new AudioStreamPlaybackBusDetails(details);
 	do {
 		old_bus_details = playback_node->bus_details.load();
 	} while (!playback_node->bus_details.compare_exchange_strong(old_bus_details, new_bus_details));
