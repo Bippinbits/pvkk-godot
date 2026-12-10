@@ -418,34 +418,47 @@ void RenderingServerDefault::_thread_loop() {
 	DisplayServer::get_singleton()->release_rendering_thread();
 }
 
+// Entry point of a render thread started at runtime.
+void RenderingServerDefault::_thread_loop_takeover() {
+	// Become the server thread before flushing anything: commands that other threads
+	// queued during the switch must run with this thread as the server thread.
+	server_thread = Thread::get_caller_id();
+	RenderingDevice *rd = RenderingDevice::get_singleton();
+	if (rd) {
+		rd->make_current();
+	}
+
+	_thread_loop();
+}
+
 void RenderingServerDefault::_promote_to_threaded() {
 	print_verbose("RenderingServerWrapMT: Starting render thread");
 
-	// Drain anything other threads queued up while we were single threaded.
+	// Run what other threads queued up while rendering was on this thread.
 	command_queue.flush_all();
 
 	exit = false;
-	DisplayServer::get_singleton()->release_rendering_thread();
-	WorkerThreadPool::TaskID tid = WorkerThreadPool::get_singleton()->add_task(callable_mp(this, &RenderingServerDefault::_thread_loop), true, "Rendering Server pump task", true);
-	command_queue.set_pump_task_id(tid);
-	// Syncs so the render thread owns the RD before any caller observes the new mode.
-	command_queue.push_and_sync(this, &RenderingServerDefault::_assign_mt_ids, tid);
-	DEV_ASSERT(server_task_id == tid);
-
 	create_thread = true;
 	RSG::threaded = true;
 	OS::get_singleton()->_separate_thread_render = true;
+
+	DisplayServer::get_singleton()->release_rendering_thread();
+	server_task_id = WorkerThreadPool::get_singleton()->add_task(callable_mp(this, &RenderingServerDefault::_thread_loop_takeover), true, "Rendering Server pump task", true);
+	command_queue.set_pump_task_id(server_task_id);
+	// Returns once the render thread has taken over and emptied the queue.
+	command_queue.sync();
 }
 
 void RenderingServerDefault::_demote_from_threaded() {
 	print_verbose("RenderingServerWrapMT: Stopping render thread");
 
 	command_queue.push(this, &RenderingServerDefault::_thread_exit);
+	// From here on nothing may wake the pump task: it is on its way out.
+	command_queue.set_pump_task_id(WorkerThreadPool::INVALID_TASK_ID);
 	if (server_task_id != WorkerThreadPool::INVALID_TASK_ID) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(server_task_id);
 		server_task_id = WorkerThreadPool::INVALID_TASK_ID;
 	}
-	command_queue.set_pump_task_id(WorkerThreadPool::INVALID_TASK_ID);
 	exit = false;
 
 	create_thread = false;

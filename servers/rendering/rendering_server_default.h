@@ -84,6 +84,7 @@ class RenderingServerDefault : public RenderingServer {
 	void _assign_mt_ids(WorkerThreadPool::TaskID p_pump_task_id);
 	void _thread_exit();
 	void _thread_loop();
+	void _thread_loop_takeover();
 
 	void _promote_to_threaded();
 	void _demote_from_threaded();
