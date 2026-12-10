@@ -2521,7 +2521,12 @@ void RendererCanvasCull::_item_queue_update(Item *p_item, bool p_update_dependen
 
 void RendererCanvasCull::update_dirty_items() {
 	while (_item_update_list.first()) {
-		_update_dirty_item(_item_update_list.first()->self());
+		SelfList<Item> *item = _item_update_list.first();
+		_update_dirty_item(item->self());
+		if (unlikely(_item_update_list.first() == item && !_item_update_list.owns(item))) {
+			ERR_PRINT_ONCE("Canvas item update list is corrupted, dropping an entry that can't be removed. A canvas item was most likely changed from outside the rendering thread.");
+			_item_update_list.drop_first();
+		}
 	}
 
 	// Instance updates may affect resources.

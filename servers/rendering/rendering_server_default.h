@@ -95,6 +95,10 @@ class RenderingServerDefault : public RenderingServer {
 
 	void _free(RID p_rid);
 
+	void _tick();
+	void _pre_draw(bool p_will_draw, double p_interpolation_fraction);
+	void _set_physics_interpolation_enabled(bool p_enabled);
+
 	void _call_on_render_thread(const Callable &p_callable);
 
 public:

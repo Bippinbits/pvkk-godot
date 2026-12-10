@@ -65,9 +65,9 @@ void RendererSceneCull::tick() {
 	}
 }
 
-void RendererSceneCull::pre_draw(bool p_will_draw) {
+void RendererSceneCull::pre_draw(bool p_will_draw, double p_interpolation_fraction) {
 	if (_interpolation_data.interpolation_enabled) {
-		update_interpolation_frame(p_will_draw);
+		update_interpolation_frame(p_will_draw, p_interpolation_fraction);
 	}
 }
 
@@ -4303,7 +4303,12 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 
 void RendererSceneCull::update_dirty_instances() const {
 	while (_instance_update_list.first()) {
-		_update_dirty_instance(_instance_update_list.first()->self());
+		SelfList<Instance> *item = _instance_update_list.first();
+		_update_dirty_instance(item->self());
+		if (unlikely(_instance_update_list.first() == item && !_instance_update_list.owns(item))) {
+			ERR_PRINT_ONCE("Instance update list is corrupted, dropping an entry that can't be removed. An instance was most likely changed from outside the rendering thread.");
+			_instance_update_list.drop_first();
+		}
 	}
 
 	// Update dirty resources after dirty instances as instance updates may affect resources.
@@ -4431,9 +4436,9 @@ void RendererSceneCull::update_interpolation_tick(bool p_process) {
 	RSG::mesh_storage->update_interpolation_tick(p_process);
 }
 
-void RendererSceneCull::update_interpolation_frame(bool p_process) {
+void RendererSceneCull::update_interpolation_frame(bool p_process, double p_interpolation_fraction) {
 	// MultiMesh: Update interpolation in storage.
-	RSG::mesh_storage->update_interpolation_frame(p_process);
+	RSG::mesh_storage->update_interpolation_frame(p_process, p_interpolation_fraction);
 }
 
 void RendererSceneCull::set_physics_interpolation_enabled(bool p_enabled) {

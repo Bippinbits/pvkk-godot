@@ -30,6 +30,7 @@
 
 #include "rendering_server_default.h"
 
+#include "core/config/engine.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "renderer_canvas_cull.h"
@@ -481,9 +482,17 @@ void RenderingServerDefault::set_rendering_threaded(bool p_threaded) {
 
 /* INTERPOLATION */
 
-void RenderingServerDefault::set_physics_interpolation_enabled(bool p_enabled) {
+void RenderingServerDefault::_set_physics_interpolation_enabled(bool p_enabled) {
 	RSG::canvas->set_physics_interpolation_enabled(p_enabled);
 	RSG::scene->set_physics_interpolation_enabled(p_enabled);
+}
+
+void RenderingServerDefault::set_physics_interpolation_enabled(bool p_enabled) {
+	if (Thread::get_caller_id() != server_thread) {
+		command_queue.push(this, &RenderingServerDefault::_set_physics_interpolation_enabled, p_enabled);
+	} else {
+		_set_physics_interpolation_enabled(p_enabled);
+	}
 }
 
 /* EVENT QUEUING */
@@ -508,13 +517,30 @@ void RenderingServerDefault::draw(bool p_present, double frame_step) {
 	}
 }
 
-void RenderingServerDefault::tick() {
+void RenderingServerDefault::_tick() {
 	RSG::canvas->tick();
 	RSG::scene->tick();
 }
 
+void RenderingServerDefault::_pre_draw(bool p_will_draw, double p_interpolation_fraction) {
+	RSG::scene->pre_draw(p_will_draw, p_interpolation_fraction);
+}
+
+void RenderingServerDefault::tick() {
+	if (Thread::get_caller_id() != server_thread) {
+		command_queue.push(this, &RenderingServerDefault::_tick);
+	} else {
+		_tick();
+	}
+}
+
 void RenderingServerDefault::pre_draw(bool p_will_draw) {
-	RSG::scene->pre_draw(p_will_draw);
+	double interpolation_fraction = Engine::get_singleton()->get_physics_interpolation_fraction();
+	if (Thread::get_caller_id() != server_thread) {
+		command_queue.push(this, &RenderingServerDefault::_pre_draw, p_will_draw, interpolation_fraction);
+	} else {
+		_pre_draw(p_will_draw, interpolation_fraction);
+	}
 }
 
 void RenderingServerDefault::_call_on_render_thread(const Callable &p_callable) {

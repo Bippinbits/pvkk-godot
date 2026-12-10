@@ -105,6 +105,30 @@ public:
 			}
 		}
 
+		_FORCE_INLINE_ bool owns(const SelfList<T> *p_elem) const { return p_elem->_root == this; }
+
+		void drop_first() {
+			SelfList<T> *elem = _first;
+			if (!elem) {
+				return;
+			}
+			SelfList<T> *next = elem->_next;
+			if (next == elem) {
+				next = nullptr;
+			}
+			_first = next;
+			if (next) {
+				next->_prev = nullptr;
+			} else {
+				_last = nullptr;
+			}
+			if (elem->_root == this) {
+				elem->_root = nullptr;
+				elem->_next = nullptr;
+				elem->_prev = nullptr;
+			}
+		}
+
 		void sort() {
 			sort_custom<Comparator<T>>();
 		}

@@ -230,5 +230,5 @@ public:
 	} _interpolation_data;
 
 	void update_interpolation_tick(bool p_process = true);
-	void update_interpolation_frame(bool p_process = true);
+	void update_interpolation_frame(bool p_process, double p_interpolation_fraction);
 };

@@ -66,7 +66,7 @@ public:
 	/* EVENT QUEUING */
 
 	void tick();
-	void pre_draw(bool p_will_draw);
+	void pre_draw(bool p_will_draw, double p_interpolation_fraction);
 
 	/* CAMERA API */
 
@@ -1406,7 +1406,7 @@ public:
 	/* INTERPOLATION */
 
 	void update_interpolation_tick(bool p_process = true);
-	void update_interpolation_frame(bool p_process = true);
+	void update_interpolation_frame(bool p_process, double p_interpolation_fraction);
 	virtual void set_physics_interpolation_enabled(bool p_enabled);
 
 	struct InterpolationData {
