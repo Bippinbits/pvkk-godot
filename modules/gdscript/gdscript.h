@@ -40,6 +40,8 @@
 #include "core/object/script_language.h"
 #include "core/templates/rb_set.h"
 
+#include <atomic>
+
 class GDScriptNativeClass : public RefCounted {
 	GDCLASS(GDScriptNativeClass, RefCounted);
 
@@ -179,6 +181,19 @@ private:
 	// and a script with many members spent most of its instance creation there.
 	LocalVector<int> implicit_member_indices;
 	LocalVector<Variant> implicit_member_values;
+	// Every name GDScriptInstance::get finds after the instance members, in this script and
+	// its bases: constants, static variables, signals, functions, inner classes; and whether
+	// one of them has _get. A native property read through an untyped variable asks the script
+	// first, which otherwise looks the name up five times at every script level to miss it.
+	// Made at first need, and again once names_version of this script or a base has changed.
+	struct GetNames {
+		HashSet<StringName> names;
+		bool has_get = false;
+		uint32_t versions = 0; // The sum of names_version over the script and its bases.
+	};
+	mutable std::atomic<GetNames *> get_names{ nullptr };
+	mutable LocalVector<GetNames *> get_names_old;
+	const GetNames *_get_get_names() const;
 	GDScriptFunction *implicit_ready = nullptr; // `@implicit_ready()` special function.
 	GDScriptFunction *static_initializer = nullptr; // `@static_initializer()` special function.
 
@@ -187,6 +202,26 @@ private:
 
 	RBSet<Object *> instances;
 	bool destructing = false;
+
+public:
+	// Changed when the script is compiled, cleared or loses a function. It only goes up, so the
+	// sum over a script and its bases changes whenever one of them changes (and a script's
+	// base only changes when it is compiled). Each value is taken once from a counter shared
+	// by all scripts, so a version also tells one script from every other, even one made
+	// later at the same address: OPCODE_GET_NAMED's cache keys on it alone.
+	inline static std::atomic<uint32_t> names_version_counter{ 1 };
+	std::atomic<uint32_t> names_version{ names_version_counter.fetch_add(1, std::memory_order_relaxed) + 1 };
+	inline static BinaryMutex get_names_mutex;
+	void get_names_changed() { names_version.store(names_version_counter.fetch_add(1, std::memory_order_acq_rel) + 1, std::memory_order_release); }
+	uint32_t _get_names_versions() const {
+		uint32_t sum = 0;
+		for (const GDScript *sptr = this; sptr; sptr = sptr->base.ptr()) {
+			sum += sptr->names_version.load(std::memory_order_acquire);
+		}
+		return sum;
+	}
+
+private:
 	bool clearing = false;
 	//exported members
 	String source;

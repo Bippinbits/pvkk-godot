@@ -554,6 +554,7 @@ bool GDScript::_update_exports(bool *r_err, bool p_recursive_call, PlaceHolderSc
 			members_cache.clear();
 			member_default_values_cache.clear();
 			_signals.clear();
+			get_names_changed();
 
 			members_cache.push_back(get_class_category());
 
@@ -572,6 +573,7 @@ bool GDScript::_update_exports(bool *r_err, bool p_recursive_call, PlaceHolderSc
 					} break;
 					case GDScriptParser::ClassNode::Member::SIGNAL: {
 						_signals[member.signal->identifier->name] = member.signal->method_info;
+						get_names_changed();
 					} break;
 					case GDScriptParser::ClassNode::Member::GROUP: {
 						members_cache.push_back(member.annotation->export_info);
@@ -1441,6 +1443,7 @@ void GDScript::clear() {
 	if (clearing) {
 		return;
 	}
+	get_names_changed();
 	clearing = true;
 
 	RBSet<GDScriptFunction *> functions_to_clear;
@@ -1536,6 +1539,15 @@ GDScript::~GDScript() {
 
 	cancel_pending_functions(false);
 
+	GetNames *names = get_names.exchange(nullptr);
+	if (names) {
+		memdelete(names);
+	}
+	for (GetNames *old : get_names_old) {
+		memdelete(old);
+	}
+	get_names_old.clear();
+
 	{
 		MutexLock lock(GDScriptLanguage::get_singleton()->mutex);
 
@@ -1620,6 +1632,48 @@ bool GDScriptInstance::set(const StringName &p_name, const Variant &p_value) {
 	return false;
 }
 
+const GDScript::GetNames *GDScript::_get_get_names() const {
+	uint32_t versions = _get_names_versions();
+	GetNames *names = get_names.load(std::memory_order_acquire);
+	if (likely(names && names->versions == versions)) {
+		return names;
+	}
+	MutexLock lock(get_names_mutex);
+	versions = _get_names_versions();
+	names = get_names.load(std::memory_order_acquire);
+	if (names && names->versions == versions) {
+		return names;
+	}
+	GetNames *made = memnew(GetNames);
+	made->versions = versions;
+	for (const GDScript *sptr = this; sptr; sptr = sptr->base.ptr()) {
+		for (const KeyValue<StringName, Variant> &E : sptr->constants) {
+			made->names.insert(E.key);
+		}
+		for (const KeyValue<StringName, MemberInfo> &E : sptr->static_variables_indices) {
+			made->names.insert(E.key);
+		}
+		for (const KeyValue<StringName, MethodInfo> &E : sptr->_signals) {
+			made->names.insert(E.key);
+		}
+		for (const KeyValue<StringName, GDScriptFunction *> &E : sptr->member_functions) {
+			made->names.insert(E.key);
+		}
+		for (const KeyValue<StringName, Ref<GDScript>> &E : sptr->subclasses) {
+			made->names.insert(E.key);
+		}
+		if (sptr->member_functions.has(GDScriptLanguage::get_singleton()->strings._get)) {
+			made->has_get = true;
+		}
+	}
+	if (names) {
+		// Another thread may still be reading it: freed with the script.
+		get_names_old.push_back(names);
+	}
+	get_names.store(made, std::memory_order_release);
+	return made;
+}
+
 bool GDScriptInstance::get(const StringName &p_name, Variant &r_ret) const {
 	{
 		HashMap<StringName, GDScript::MemberInfo>::ConstIterator E = script->member_indices.find(p_name);
@@ -1632,6 +1686,13 @@ bool GDScriptInstance::get(const StringName &p_name, Variant &r_ret) const {
 			}
 			r_ret = members[E->value.index];
 			return true;
+		}
+	}
+
+	{
+		const GDScript::GetNames *names = script->_get_get_names();
+		if (!names->has_get && !names->names.has(p_name)) {
+			return false;
 		}
 	}
 

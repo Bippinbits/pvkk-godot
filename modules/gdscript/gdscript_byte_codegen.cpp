@@ -193,6 +193,14 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 		}
 	}
 
+	if (named_get_count) {
+		function->_named_get_cache = memnew_arr(std::atomic<uint64_t>, named_get_count);
+		for (int i = 0; i < named_get_count; i++) {
+			function->_named_get_cache[i].store(0, std::memory_order_relaxed); // No version is 0.
+		}
+		function->_named_get_cache_count = named_get_count;
+	}
+
 	if (constant_map.size()) {
 		function->_constant_count = constant_map.size();
 		function->constants.resize(constant_map.size());
@@ -877,6 +885,7 @@ void GDScriptByteCodeGenerator::write_get_named(const Address &p_target, const S
 	append(p_source);
 	append(p_target);
 	append(p_name);
+	append(named_get_count++); // Its cache slot.
 }
 
 void GDScriptByteCodeGenerator::write_set_member(const Address &p_value, const StringName &p_name) {

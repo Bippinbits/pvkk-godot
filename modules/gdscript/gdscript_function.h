@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "gdscript_utility_functions.h"
 
 #include "core/object/ref_counted.h"
@@ -517,6 +519,14 @@ private:
 	int _code_size = 0;
 	int _default_arg_count = 0;
 	int _constant_count = 0;
+	// OPCODE_GET_NAMED's cache, a slot per instruction (gdscript_vm.cpp): the version of the
+	// script (GDScript::names_version) it last read from a script instance, << 32, and either
+	// the index of the plain member it read, or NAMED_GET_NOT_CLAIMED with the low bits of the
+	// version sum over the script and its bases (GDScript::_get_names_versions) when none of
+	// them had the name.
+	static constexpr uint32_t NAMED_GET_NOT_CLAIMED = 0x80000000u;
+	std::atomic<uint64_t> *_named_get_cache = nullptr;
+	int _named_get_cache_count = 0;
 	int _global_names_count = 0;
 	int _operator_funcs_count = 0;
 	int _setters_count = 0;
@@ -586,6 +596,7 @@ private:
 	String _get_call_error(const String &p_where, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
 	String _get_callable_call_error(const String &p_where, const Callable &p_callable, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
 	Variant _get_default_variant_for_data_type(const GDScriptDataType &p_data_type);
+	Variant _get_named_from_object(Object *p_object, int p_cache_slot, const StringName &p_name, bool &r_valid) const;
 
 public:
 	static constexpr int MAX_CALL_DEPTH = 2048; // Limit to try to avoid crash because of a stack overflow.

@@ -2847,6 +2847,7 @@ Error GDScriptCompiler::_parse_setter_getter(GDScript *p_script, const GDScriptP
 // WARNING: This function cannot initiate compilation of other classes, or it will result in
 // cyclic dependency issues.
 Error GDScriptCompiler::_prepare_compilation(GDScript *p_script, const GDScriptParser::ClassNode *p_class, bool p_keep_state) {
+	p_script->get_names_changed();
 	if (parsed_classes.has(p_script)) {
 		return OK;
 	}
@@ -3180,6 +3181,12 @@ Error GDScriptCompiler::_prepare_compilation(GDScript *p_script, const GDScriptP
 }
 
 Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser::ClassNode *p_class, bool p_keep_state) {
+	// Its functions change: at the start and at every return.
+	struct NamesChanged {
+		GDScript *script;
+		~NamesChanged() { script->get_names_changed(); }
+	} names_changed{ p_script };
+	p_script->get_names_changed();
 	// Compile member functions, getters, and setters.
 	for (int i = 0; i < p_class->members.size(); i++) {
 		const GDScriptParser::ClassNode::Member &member = p_class->members[i];
@@ -3323,6 +3330,7 @@ void GDScriptCompiler::convert_to_initializer_type(Variant &p_variant, const GDS
 }
 
 void GDScriptCompiler::make_scripts(GDScript *p_script, const GDScriptParser::ClassNode *p_class, bool p_keep_state) {
+	p_script->get_names_changed();
 	p_script->fully_qualified_name = p_class->fqcn;
 	p_script->local_name = p_class->identifier ? p_class->identifier->name : StringName();
 	p_script->global_name = p_class->get_global_name();

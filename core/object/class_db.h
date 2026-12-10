@@ -41,6 +41,7 @@
 #include "core/templates/a_hash_map.h"
 #include "core/templates/hash_set.h"
 
+#include <atomic>
 #include <type_traits>
 
 template <typename T, typename = void>
@@ -119,6 +120,34 @@ public:
 		Variant::Type type;
 	};
 
+	// What get_property finds for a name, walking up from a class, in one lookup: the
+	// properties and integer constants of the class and its ancestors, the first found
+	// walking up. A name a method or signal hides (one of a class below the property's or
+	// constant's) is left out, as is any other name: get_property walks for those as before.
+	// Made for a class at its first get_property, and again once lookup_generation
+	// has changed.
+	struct FlatGetters {
+		struct Entry {
+			uint32_t index = 0;
+			bool constant = false;
+		};
+		AHashMap<StringName, Entry> map;
+		LocalVector<PropertySetGet> properties;
+		LocalVector<int64_t> constants;
+		uint32_t generation = 0;
+	};
+	struct FlatGettersPtr {
+		std::atomic<FlatGetters *> ptr{ nullptr };
+		FlatGettersPtr() {}
+		FlatGettersPtr(const FlatGettersPtr &) {}
+		FlatGettersPtr &operator=(const FlatGettersPtr &) { return *this; }
+	};
+
+	// Bumped whenever a class's constants, signals, methods or properties change, or a class
+	// is added or removed: ClassDB's flattened lookups (ClassDB::FlatGetters) are made again.
+	inline static std::atomic<uint32_t> lookup_generation{ 1 };
+	static void lookup_changed() { lookup_generation.fetch_add(1, std::memory_order_acq_rel); }
+
 	struct ClassInfo {
 		APIType api = API_NONE;
 		ClassInfo *inherits_ptr = nullptr;
@@ -155,6 +184,7 @@ public:
 #endif
 
 		AHashMap<StringName, PropertySetGet> property_setget;
+		FlatGettersPtr flat_getters;
 		HashMap<StringName, Vector<uint32_t>> virtual_methods_compat;
 
 		StringName inherits;
@@ -203,6 +233,10 @@ public:
 	};
 
 	static HashMap<StringName, ClassInfo> classes;
+	inline static BinaryMutex flat_getters_mutex;
+	inline static LocalVector<FlatGetters *> flat_getters_old;
+	static const FlatGetters *_get_flat_getters(ClassInfo *p_type);
+	static bool _get_property_from(Object *p_object, const PropertySetGet *p_psg, Variant &r_value);
 	static HashMap<StringName, StringName> resource_base_extensions;
 	static HashMap<StringName, StringName> compat_classes;
 

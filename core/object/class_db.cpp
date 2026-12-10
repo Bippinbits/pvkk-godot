@@ -890,6 +890,7 @@ void ClassDB::_add_class(const GDType &p_class, const GDType *p_inherits) {
 
 	ERR_FAIL_COND_MSG(classes.has(name), vformat("Class '%s' already exists.", name));
 
+	lookup_changed();
 	classes[name] = ClassInfo();
 	ClassInfo &ti = classes[name];
 	ti.name = name;
@@ -1166,6 +1167,7 @@ void ClassDB::bind_integer_constant(const StringName &p_class, const StringName 
 	}
 
 	type->constant_map[p_name] = p_constant;
+	lookup_changed();
 
 	String enum_name = p_enum;
 	if (!enum_name.is_empty()) {
@@ -1405,6 +1407,7 @@ void ClassDB::add_signal(const StringName &p_class, const MethodInfo &p_signal) 
 #endif // DEBUG_ENABLED
 
 	type->signal_map[sname] = p_signal;
+	lookup_changed();
 }
 
 void ClassDB::get_signal_list(const StringName &p_class, List<MethodInfo> *p_signals, bool p_no_inheritance) {
@@ -1555,6 +1558,7 @@ void ClassDB::add_property(const StringName &p_class, const PropertyInfo &p_pinf
 	psg.type = p_pinfo.type;
 
 	type->property_setget[p_pinfo.name] = psg;
+	lookup_changed();
 }
 
 void ClassDB::set_property_default_value(const StringName &p_class, const StringName &p_name, const Variant &p_default) {
@@ -1693,10 +1697,91 @@ bool ClassDB::set_property(Object *p_object, const StringName &p_property, const
 	return false;
 }
 
+const ClassDB::FlatGetters *ClassDB::_get_flat_getters(ClassInfo *p_type) {
+	uint32_t generation = lookup_generation.load(std::memory_order_acquire);
+	FlatGetters *flat = p_type->flat_getters.ptr.load(std::memory_order_acquire);
+	if (likely(flat && flat->generation == generation)) {
+		return flat;
+	}
+	MutexLock lock(flat_getters_mutex);
+	generation = lookup_generation.load(std::memory_order_acquire);
+	flat = p_type->flat_getters.ptr.load(std::memory_order_acquire);
+	if (flat && flat->generation == generation) {
+		return flat;
+	}
+	FlatGetters *made = memnew(FlatGetters);
+	made->generation = generation;
+	// Whether a method or signal of a class below p_level (which the walk looks at first) has the name.
+	auto hidden = [p_type](const ClassInfo *p_level, const StringName &p_name) {
+		for (const ClassInfo *below = p_type; below && below != p_level; below = below->inherits_ptr) {
+			if (below->method_map.has(p_name) || below->signal_map.has(p_name)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	for (const ClassInfo *level = p_type; level; level = level->inherits_ptr) {
+		for (const KeyValue<StringName, PropertySetGet> &E : level->property_setget) {
+			if (!made->map.has(E.key) && !hidden(level, E.key)) {
+				made->map.insert(E.key, { made->properties.size(), false });
+				made->properties.push_back(E.value);
+			}
+		}
+		for (const KeyValue<StringName, int64_t> &E : level->constant_map) {
+			if (!made->map.has(E.key) && !hidden(level, E.key)) {
+				made->map.insert(E.key, { made->constants.size(), true });
+				made->constants.push_back(E.value);
+			}
+		}
+	}
+	if (flat) {
+		// Another thread may still be reading it: freed at cleanup.
+		flat_getters_old.push_back(flat);
+	}
+	p_type->flat_getters.ptr.store(made, std::memory_order_release);
+	return made;
+}
+
+bool ClassDB::_get_property_from(Object *p_object, const PropertySetGet *psg, Variant &r_value) {
+	if (!psg->getter) {
+		return true; //return true but do nothing
+	}
+
+	if (psg->index >= 0) {
+		Variant index = psg->index;
+		const Variant *arg[1] = { &index };
+		Callable::CallError ce;
+		const Variant value = p_object->callp(psg->getter, arg, 1, ce);
+		r_value = (ce.error == Callable::CallError::CALL_OK) ? value : Variant();
+
+	} else {
+		Callable::CallError ce;
+		if (psg->_getptr) {
+			r_value = psg->_getptr->call(p_object, nullptr, 0, ce);
+		} else {
+			const Variant value = p_object->callp(psg->getter, nullptr, 0, ce);
+			r_value = (ce.error == Callable::CallError::CALL_OK) ? value : Variant();
+		}
+	}
+	return true;
+}
+
 bool ClassDB::get_property(Object *p_object, const StringName &p_property, Variant &r_value) {
 	ERR_FAIL_NULL_V(p_object, false);
 
 	ClassInfo *type = classes.getptr(p_object->get_class_name());
+	if (likely(type)) {
+		const FlatGetters *flat = _get_flat_getters(type);
+		const FlatGetters::Entry *entry = flat->map.getptr(p_property);
+		if (entry) {
+			if (entry->constant) {
+				r_value = flat->constants[entry->index];
+				return true;
+			}
+			return _get_property_from(p_object, &flat->properties[entry->index], r_value);
+		}
+	}
+
 	ClassInfo *check = type;
 	while (check) {
 		const PropertySetGet *psg = check->property_setget.getptr(p_property);
@@ -1934,6 +2019,7 @@ void ClassDB::_bind_method_custom(const StringName &p_class, MethodBind *p_metho
 #endif // DEBUG_ENABLED
 
 	type->method_map[method_name] = p_method;
+	lookup_changed();
 }
 
 MethodBind *ClassDB::_bind_vararg_method(MethodBind *p_bind, const StringName &p_name, const Vector<Variant> &p_default_args, bool p_compatibility) {
@@ -1960,6 +2046,7 @@ MethodBind *ClassDB::_bind_vararg_method(MethodBind *p_bind, const StringName &p
 		ERR_FAIL_V_MSG(nullptr, vformat("Method already bound: '%s::%s'.", instance_type, p_name));
 	}
 	type->method_map[p_name] = bind;
+	lookup_changed();
 #ifdef DEBUG_ENABLED
 	// FIXME: <reduz> set_return_type is no longer in MethodBind, so I guess it should be moved to vararg method bind
 	//bind->set_return_type("Variant");
@@ -2023,6 +2110,7 @@ MethodBind *ClassDB::bind_methodfi(uint32_t p_flags, MethodBind *p_bind, bool p_
 		_bind_compatibility(type, p_bind);
 	} else {
 		type->method_map[mdname] = p_bind;
+		lookup_changed();
 	}
 
 	Vector<Variant> defvals;
@@ -2368,6 +2456,7 @@ void ClassDB::register_extension_class(ObjectGDExtension *p_extension) {
 
 	c.gdtype = p_extension->gdtype;
 
+	lookup_changed();
 	classes[p_extension->class_name] = c;
 }
 
@@ -2377,6 +2466,14 @@ void ClassDB::unregister_extension_class(const StringName &p_class, bool p_free_
 	if (p_free_method_binds) {
 		for (KeyValue<StringName, MethodBind *> &F : c->method_map) {
 			memdelete(F.value);
+		}
+	}
+	lookup_changed();
+	{
+		MutexLock flat_lock(flat_getters_mutex);
+		FlatGetters *flat = c->flat_getters.ptr.exchange(nullptr);
+		if (flat) {
+			flat_getters_old.push_back(flat);
 		}
 	}
 	classes.erase(p_class);
@@ -2423,6 +2520,17 @@ void ClassDB::cleanup_defaults() {
 LocalVector<GDType **> ClassDB::gdtype_autorelease_pool;
 void ClassDB::cleanup() {
 	//OBJTYPE_LOCK; hah not here
+
+	for (KeyValue<StringName, ClassInfo> &E : classes) {
+		FlatGetters *flat = E.value.flat_getters.ptr.exchange(nullptr);
+		if (flat) {
+			memdelete(flat);
+		}
+	}
+	for (FlatGetters *flat : flat_getters_old) {
+		memdelete(flat);
+	}
+	flat_getters_old.clear();
 
 	for (KeyValue<StringName, ClassInfo> &E : classes) {
 		ClassInfo &ti = E.value;

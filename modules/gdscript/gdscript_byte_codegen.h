@@ -387,6 +387,8 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 		instr_args_max = MAX(instr_args_max, p_argument_count);
 	}
 
+	int named_get_count = 0; // OPCODE_GET_NAMED instructions written: their cache slots.
+
 	void append(int p_code) {
 		opcodes.push_back(p_code);
 	}

@@ -116,6 +116,12 @@ GDScriptFunction::GDScriptFunction() {
 
 GDScriptFunction::~GDScriptFunction() {
 	get_script()->member_functions.erase(name);
+	get_script()->get_names_changed();
+
+	if (_named_get_cache) {
+		memdelete_arr(_named_get_cache);
+		_named_get_cache = nullptr;
+	}
 
 	for (int i = 0; i < lambdas.size(); i++) {
 		memdelete(lambdas[i]);

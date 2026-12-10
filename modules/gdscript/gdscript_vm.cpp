@@ -497,6 +497,49 @@ void (*type_init_function_table[])(Variant *) = {
 #define METHOD_CALL_ON_NULL_VALUE_ERROR(method_pointer) "Cannot call method '" + (method_pointer)->get_name() + "' on a null value."
 #define METHOD_CALL_ON_FREED_INSTANCE_ERROR(method_pointer) "Cannot call method '" + (method_pointer)->get_name() + "' on a previously freed instance."
 
+// OPCODE_GET_NAMED on a valid object: Object::get. On a script instance, the instruction's
+// cache slot keeps where the name was last found: a plain member (no getter) is read at its
+// index, and a name the script chain doesn't claim at all (GDScriptInstance::get would return
+// false) goes straight to the object's own properties. Not inlined: the VM loop's code stays
+// as it was without it.
+_NO_INLINE_ Variant GDScriptFunction::_get_named_from_object(Object *p_object, int p_cache_slot, const StringName &p_name, bool &r_valid) const {
+	ScriptInstance *si = p_object->get_script_instance();
+	if (si && si->get_language() == GDScriptLanguage::get_singleton() && !si->is_placeholder()) {
+		GDScriptInstance *gi = static_cast<GDScriptInstance *>(si);
+		const GDScript *gs = gi->script.ptr();
+		const uint32_t version = gs->names_version.load(std::memory_order_acquire);
+		const uint64_t entry = _named_get_cache[p_cache_slot].load(std::memory_order_relaxed);
+		if (uint32_t(entry >> 32) == version) {
+			const uint32_t low = uint32_t(entry);
+			if (!(low & NAMED_GET_NOT_CLAIMED)) {
+				if (low < uint32_t(gi->members.size())) {
+					r_valid = true;
+					return gi->members[low];
+				}
+			} else if (low == (NAMED_GET_NOT_CLAIMED | (gs->_get_names_versions() & ~NAMED_GET_NOT_CLAIMED))) {
+				// The names of the script's bases count too: keyed on all their versions.
+				return p_object->get_without_script_instance(p_name, &r_valid);
+			}
+		}
+		HashMap<StringName, GDScript::MemberInfo>::ConstIterator E = gs->member_indices.find(p_name);
+		if (E) {
+			const uint32_t member_index = uint32_t(E->value.index);
+			if (E->value.getter == StringName() && !(member_index & NAMED_GET_NOT_CLAIMED) && member_index < uint32_t(gi->members.size())) {
+				_named_get_cache[p_cache_slot].store((uint64_t(version) << 32) | member_index, std::memory_order_relaxed);
+				r_valid = true;
+				return gi->members[member_index];
+			}
+		} else {
+			const GDScript::GetNames *names = gs->_get_get_names();
+			if (!names->has_get && !names->names.has(p_name)) {
+				_named_get_cache[p_cache_slot].store((uint64_t(version) << 32) | NAMED_GET_NOT_CLAIMED | (names->versions & ~NAMED_GET_NOT_CLAIMED), std::memory_order_relaxed);
+				return p_object->get_without_script_instance(p_name, &r_valid);
+			}
+		}
+	}
+	return p_object->get(p_name, &r_valid);
+}
+
 Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state) {
 	GodotProfileZoneScript(this, source, name, name, _initial_line);
 
@@ -1259,7 +1302,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			DISPATCH_OPCODE;
 
 			OPCODE(OPCODE_GET_NAMED) {
-				CHECK_SPACE(4);
+				CHECK_SPACE(5);
 
 				GET_VARIANT_PTR(src, 0);
 				GET_VARIANT_PTR(dst, 1);
@@ -1268,6 +1311,31 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GD_ERR_BREAK(indexname < 0 || indexname >= _global_names_count);
 				const StringName *index = &_global_names_ptr[indexname];
+
+				Object *obj = src->get_type() == Variant::OBJECT ? src->get_validated_object() : nullptr;
+				if (obj) {
+					// What Variant::get_named does for an object, with the object validated once and
+					// this instruction's cache (_get_named_from_object, kept out of this function).
+					const int cache_slot = _code_ptr[ip + 4];
+					GD_ERR_BREAK(cache_slot < 0 || cache_slot >= _named_get_cache_count);
+					bool valid;
+#ifdef DEBUG_ENABLED
+					{
+						// Own scope: ret must be destroyed before the computed-goto dispatch below.
+						//allow better error message in cases where src and dst are the same stack position
+						Variant ret = _get_named_from_object(obj, cache_slot, *index, valid);
+						if (!valid) {
+							err_text = "Invalid access to property or key '" + index->operator String() + "' on a base object of type '" + _get_var_type(src) + "'.";
+							OPCODE_BREAK;
+						}
+						*dst = ret;
+					}
+#else
+					*dst = _get_named_from_object(obj, cache_slot, *index, valid);
+#endif
+					ip += 5;
+					DISPATCH_OPCODE;
+				}
 
 				bool valid;
 #ifdef DEBUG_ENABLED
@@ -1284,7 +1352,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				}
 				*dst = ret;
 #endif
-				ip += 4;
+				ip += 5;
 			}
 			DISPATCH_OPCODE;
 

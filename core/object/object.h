@@ -892,6 +892,13 @@ public:
 
 	void set(const StringName &p_name, const Variant &p_value, bool *r_valid = nullptr);
 	Variant get(const StringName &p_name, bool *r_valid = nullptr) const;
+	// What get finds when the script instance doesn't have the name: for a caller that knows it doesn't.
+	Variant get_without_script_instance(const StringName &p_name, bool *r_valid = nullptr) const;
+
+private:
+	Variant _get_without_script_instance(const StringName &p_name, bool *r_valid) const;
+
+public:
 	void set_indexed(const Vector<StringName> &p_names, const Variant &p_value, bool *r_valid = nullptr);
 	Variant get_indexed(const Vector<StringName> &p_names, bool *r_valid = nullptr) const;
 

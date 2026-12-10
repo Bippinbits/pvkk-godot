@@ -437,17 +437,10 @@ void Object::set(const StringName &p_name, const Variant &p_value, bool *r_valid
 	}
 }
 
-Variant Object::get(const StringName &p_name, bool *r_valid) const {
+// Inlined in get and get_without_script_instance: get stays one call, as before it was split.
+_FORCE_INLINE_ Variant Object::_get_without_script_instance(const StringName &p_name, bool *r_valid) const {
 	Variant ret;
 
-	if (script_instance) {
-		if (script_instance->get(p_name, ret)) {
-			if (r_valid) {
-				*r_valid = true;
-			}
-			return ret;
-		}
-	}
 	if (_extension && _extension->get) {
 		if (_extension->get(_extension_instance, (GDExtensionConstStringNamePtr)&p_name, (GDExtensionVariantPtr)&ret)) {
 			if (r_valid) {
@@ -511,6 +504,23 @@ Variant Object::get(const StringName &p_name, bool *r_valid) const {
 		}
 		return Variant();
 	}
+}
+
+Variant Object::get(const StringName &p_name, bool *r_valid) const {
+	if (script_instance) {
+		Variant ret;
+		if (script_instance->get(p_name, ret)) {
+			if (r_valid) {
+				*r_valid = true;
+			}
+			return ret;
+		}
+	}
+	return _get_without_script_instance(p_name, r_valid);
+}
+
+Variant Object::get_without_script_instance(const StringName &p_name, bool *r_valid) const {
+	return _get_without_script_instance(p_name, r_valid);
 }
 
 void Object::set_indexed(const Vector<StringName> &p_names, const Variant &p_value, bool *r_valid) {
