@@ -67,7 +67,8 @@ void RenderingServerDefault::request_frame_drawn_callback(const Callable &p_call
 	frame_drawn_callbacks.push_back(p_callable);
 }
 
-void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
+void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, double p_interpolation_fraction) {
+	RSG::physics_interpolation_fraction = p_interpolation_fraction;
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
 	RSG::rasterizer->begin_frame(frame_step);
 
@@ -510,10 +511,11 @@ void RenderingServerDefault::draw(bool p_present, double frame_step) {
 	// Needs to be done before changes is reset to 0, to not force the editor to redraw.
 	RS::get_singleton()->emit_signal(SNAME("frame_pre_draw"));
 	changes = 0;
+	const double fraction = Engine::get_singleton()->get_physics_interpolation_fraction();
 	if (create_thread) {
-		command_queue.push(this, &RenderingServerDefault::_draw, p_present, frame_step);
+		command_queue.push(this, &RenderingServerDefault::_draw, p_present, frame_step, fraction);
 	} else {
-		_draw(p_present, frame_step);
+		_draw(p_present, frame_step, fraction);
 	}
 }
 
@@ -523,6 +525,7 @@ void RenderingServerDefault::_tick() {
 }
 
 void RenderingServerDefault::_pre_draw(bool p_will_draw, double p_interpolation_fraction) {
+	RSG::physics_interpolation_fraction = p_interpolation_fraction;
 	RSG::scene->pre_draw(p_will_draw, p_interpolation_fraction);
 }
 

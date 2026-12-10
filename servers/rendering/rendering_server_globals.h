@@ -50,6 +50,10 @@ class RenderingMethod;
 class RenderingServerGlobals {
 public:
 	static inline bool threaded = false;
+	// Physics interpolation fraction of the frame being drawn. With a separate render
+	// thread the main thread has often started the next frame (and overwritten
+	// Engine's fraction) by the time a frame is drawn, so it is captured on queueing.
+	static inline double physics_interpolation_fraction = 0.0;
 
 	static inline RendererUtilities *utilities = nullptr;
 	static inline RendererLightStorage *light_storage = nullptr;
