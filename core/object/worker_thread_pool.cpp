@@ -586,11 +586,22 @@ bool WorkerThreadPool::_handle_runlevel(ThreadData *p_thread_data, MutexLock<Bin
 		case RUNLEVEL_NORMAL: {
 		} break;
 		case RUNLEVEL_PRE_EXIT_LANGUAGES: {
-			if (!p_thread_data->pre_exited_languages) {
-				if (!task_queue.first() && !low_priority_task_queue.first()) {
+			if (!task_queue.first() && !low_priority_task_queue.first()) {
+				if (!p_thread_data->pre_exited_languages) {
 					p_thread_data->pre_exited_languages = true;
 					runlevel_data.pre_exit_languages.num_idle_threads++;
 					control_cond_var.notify_all();
+				}
+				// A thread that found the queues busy went back to waiting without being counted
+				// (or, yielding, left a pump task for another thread), and nothing else wakes it
+				// once they drain. The queues are empty now, so let every such thread count itself.
+				if (runlevel_data.pre_exit_languages.num_idle_threads != threads.size()) {
+					for (ThreadData &th : threads) {
+						if (!th.pre_exited_languages) {
+							th.cond_var.notify_one();
+							th.signaled = true;
+						}
+					}
 				}
 			}
 		} break;
