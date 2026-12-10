@@ -1525,6 +1525,7 @@ void RendererSceneRenderRD::set_debug_draw_mode(RS::ViewportDebugDraw p_debug_dr
 
 void RendererSceneRenderRD::update() {
 	sky.update_dirty_skys();
+	sky.free_unused_skys();
 }
 
 void RendererSceneRenderRD::set_time(double p_time, double p_step) {

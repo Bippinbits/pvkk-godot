@@ -996,6 +996,9 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 	material->set_as_used();
 
 	if (sky) {
+		sky->used = true;
+		sky->last_used_frame = RSG::rasterizer->get_frame_number();
+
 		// Save our screen size; our buffers will already have been cleared.
 		sky->screen_size.x = p_screen_size.x < 4 ? 4 : p_screen_size.x;
 		sky->screen_size.y = p_screen_size.y < 4 ? 4 : p_screen_size.y;
@@ -1576,7 +1579,7 @@ void SkyRD::update_dirty_skys() {
 		// TODO See if we can move this into `update_radiance_buffers` and remove our dirty_sky logic.
 		// As this is basically a duplicate of the logic in reflection probes we could move this logic
 		// into RenderSceneBuffersRD and use that from both places.
-		if (sky->radiance.is_null()) {
+		if (sky->radiance.is_null() && sky->used) {
 			int mipmaps = Image::get_image_required_mipmaps(sky->radiance_size, sky->radiance_size, Image::FORMAT_RGBAH) + 1;
 
 			int layers = roughness_layers;
@@ -1645,6 +1648,23 @@ void SkyRD::update_dirty_skys() {
 	}
 
 	dirty_sky_list = nullptr;
+}
+
+void SkyRD::free_unused_skys() {
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (frame % 60 != 0) {
+		return;
+	}
+
+	for (const RID &rid : sky_owner.get_owned_list()) {
+		Sky *sky = sky_owner.get_or_null(rid);
+		if (sky && sky->radiance.is_valid() && !sky->dirty && frame - sky->last_used_frame > 600) {
+			RD::get_singleton()->free_rid(sky->radiance);
+			sky->radiance = RID();
+			sky->reflection.clear_reflection_data();
+			sky->used = false;
+		}
+	}
 }
 
 RID SkyRD::sky_get_material(RID p_sky) const {
@@ -1719,6 +1739,11 @@ Ref<Image> SkyRD::sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irrad
 	Sky *sky = get_sky(p_sky);
 	ERR_FAIL_NULL_V(sky, Ref<Image>());
 
+	sky->used = true;
+	sky->last_used_frame = RSG::rasterizer->get_frame_number();
+	if (sky->radiance.is_null()) {
+		invalidate_sky(sky);
+	}
 	update_dirty_skys();
 
 	return sky->bake_panorama(p_energy, p_bake_irradiance ? roughness_layers : 0, p_size);

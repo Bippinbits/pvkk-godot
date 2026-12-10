@@ -270,6 +270,8 @@ public:
 
 		ReflectionData reflection;
 		bool dirty = false;
+		bool used = false;
+		uint64_t last_used_frame = 0;
 		int processing_layer = 0;
 		Sky *dirty_list = nullptr;
 		float baked_exposure = 1.0;
@@ -315,6 +317,7 @@ public:
 
 	void invalidate_sky(Sky *p_sky);
 	void update_dirty_skys();
+	void free_unused_skys();
 
 	RID sky_get_material(RID p_sky) const;
 	RID sky_get_radiance_texture_rd(RID p_sky) const;
