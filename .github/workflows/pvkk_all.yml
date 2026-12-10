@@ -194,13 +194,19 @@ jobs:
           pip install scons requests
 
       - name: Pin LLVM to the PGO profile's version
-        if: ${{ matrix.release }}
         shell: pwsh
         run: |
           $trained = Get-Content $env:PGO_LLVM_VERSION -Raw
           if ($trained -notmatch "clang version (\S+)") { echo "::error::Cannot read $env:PGO_LLVM_VERSION"; exit 1 }
-          choco install llvm --version=$($Matches[1]) -y --no-progress --force
-          if ($LASTEXITCODE -ne 0) { echo "::error::Could not install LLVM $($Matches[1])"; exit 1 }
+          $ver = $Matches[1]
+          $msi = "$env:RUNNER_TEMP\LLVM-$ver-win64.msi"
+          $dir = "$env:RUNNER_TEMP\llvm-$ver"
+          Invoke-WebRequest "https://github.com/llvm/llvm-project/releases/download/llvmorg-$ver/LLVM-$ver-win64.msi" -OutFile $msi
+          $p = Start-Process msiexec -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { echo "::error::Could not install LLVM $ver"; exit 1 }
+          $bin = Get-ChildItem $dir -Recurse -Filter clang-cl.exe | Select-Object -First 1
+          if (!$bin) { echo "::error::clang-cl.exe missing from LLVM $ver"; exit 1 }
+          echo $bin.DirectoryName >> $env:GITHUB_PATH
 
       - name: Check LLVM
         shell: pwsh

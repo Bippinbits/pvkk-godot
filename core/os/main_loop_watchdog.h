@@ -50,8 +50,8 @@ public:
 
 private:
 	static inline MainLoopWatchdog *singleton = nullptr;
-	static inline SafeNumeric<uint64_t> frame_counter;
-	static inline SafeNumeric<uint32_t> platform_modal_depth;
+	static inline SafeNumeric<uint64_t> frame_counter{ 0 };
+	static inline SafeNumeric<uint32_t> platform_modal_depth{ 0 };
 	static PlatformHooks hooks;
 	static inline bool allowed = true;
 	static inline bool test_stall_pending = false;

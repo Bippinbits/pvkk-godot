@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -262,6 +263,9 @@ def configure_msvc(env: "SConsEnvironment"):
     ## Compile/link flags
 
     if env["use_llvm"]:
+        clang_cl = shutil.which("clang-cl", path=os.getenv("PATH"))
+        if clang_cl:
+            env.PrependENVPath("PATH", os.path.dirname(clang_cl))
         env["CC"] = "clang-cl"
         env["CXX"] = "clang-cl"
         env["LINK"] = "lld-link"
