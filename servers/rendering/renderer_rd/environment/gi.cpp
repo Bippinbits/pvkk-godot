@@ -1129,6 +1129,36 @@ void GI::SDFGI::create(RID p_env, const Vector3 &p_world_position, uint32_t p_re
 	reads_sky = RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_read_sky_light(p_env);
 }
 
+void GI::SDFGI::debug_get_textures(List<RID> *r_textures) const {
+	for (const SDFGI::Cascade &c : cascades) {
+		r_textures->push_back(c.sdf_tex);
+		r_textures->push_back(c.light_tex);
+		r_textures->push_back(c.light_aniso_0_tex);
+		r_textures->push_back(c.light_aniso_1_tex);
+		r_textures->push_back(c.light_data);
+		r_textures->push_back(c.lightprobe_history_tex);
+		r_textures->push_back(c.lightprobe_average_tex);
+	}
+	r_textures->push_back(render_albedo);
+	r_textures->push_back(render_emission);
+	r_textures->push_back(render_emission_aniso);
+	for (int i = 0; i < 8; i++) {
+		r_textures->push_back(render_occlusion[i]);
+	}
+	r_textures->push_back(render_geom_facing);
+	r_textures->push_back(render_sdf[0]);
+	r_textures->push_back(render_sdf[1]);
+	r_textures->push_back(render_sdf_half[0]);
+	r_textures->push_back(render_sdf_half[1]);
+	r_textures->push_back(lightprobe_texture);
+	r_textures->push_back(lightprobe_data);
+	r_textures->push_back(occlusion_texture);
+	r_textures->push_back(occlusion_data);
+	r_textures->push_back(ambient_texture);
+	r_textures->push_back(lightprobe_history_scroll);
+	r_textures->push_back(lightprobe_average_scroll);
+}
+
 void GI::SDFGI::free_data() {
 	// we don't free things here, we handle SDFGI differently at the moment destructing the object when it needs to change.
 }

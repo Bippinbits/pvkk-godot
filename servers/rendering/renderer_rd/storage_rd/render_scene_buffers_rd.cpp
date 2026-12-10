@@ -31,6 +31,7 @@
 #include "render_scene_buffers_rd.h"
 #include "render_scene_buffers_rd.compat.inc"
 
+#include "core/templates/hash_set.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 
 RenderSceneBuffersRD::RenderSceneBuffersRD() {
@@ -579,6 +580,60 @@ void RenderSceneBuffersRD::allocate_blur_textures() {
 
 bool RenderSceneBuffersRD::has_custom_data(const StringName &p_name) {
 	return data_buffers.has(p_name);
+}
+
+Dictionary RenderSceneBuffersRD::get_debug_report() const {
+	Dictionary report;
+	report["internal_size"] = internal_size;
+	report["target_size"] = target_size;
+	report["view_count"] = view_count;
+	report["scaling_3d_mode"] = int64_t(scaling_3d_mode);
+	report["msaa_3d"] = int64_t(msaa_3d);
+	report["screen_space_aa"] = int64_t(screen_space_aa);
+	report["use_taa"] = use_taa;
+	report["base_data_format"] = int64_t(get_base_data_format());
+
+	uint64_t total = 0;
+	Array textures;
+	for (const KeyValue<NTKey, NamedTexture> &E : named_textures) {
+		Dictionary info = RendererRD::TextureStorage::rd_texture_debug_info(E.value.texture);
+		if (info.is_empty()) {
+			continue;
+		}
+		info["context"] = E.key.context;
+		info["name"] = E.key.buffer_name;
+		total += uint64_t(info["vram"]);
+		textures.push_back(info);
+	}
+	report["textures"] = textures;
+
+	Array custom;
+	for (const KeyValue<StringName, Ref<RenderBufferCustomDataRD>> &E : data_buffers) {
+		if (E.value.is_null()) {
+			continue;
+		}
+		List<RID> rids;
+		E.value->debug_get_textures(&rids);
+		HashSet<RID> seen;
+		uint64_t vram = 0;
+		for (const RID &rid : rids) {
+			if (rid.is_null() || seen.has(rid)) {
+				continue;
+			}
+			seen.insert(rid);
+			vram += RendererRD::TextureStorage::rd_texture_debug_vram(rid);
+		}
+		Dictionary info;
+		info["name"] = E.key;
+		info["class"] = E.value->get_class();
+		info["texture_count"] = seen.size();
+		info["vram"] = vram;
+		total += vram;
+		custom.push_back(info);
+	}
+	report["custom_data"] = custom;
+	report["vram"] = total;
+	return report;
 }
 
 void RenderSceneBuffersRD::set_custom_data(const StringName &p_name, Ref<RenderBufferCustomDataRD> p_data) {

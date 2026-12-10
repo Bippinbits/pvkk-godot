@@ -321,6 +321,75 @@ uint64_t RenderingServerDefault::get_rendering_info(RenderingInfo p_info) {
 	return RSG::utilities->get_rendering_info(p_info);
 }
 
+Dictionary RenderingServerDefault::_get_vram_report() {
+	Dictionary report;
+
+	Dictionary totals;
+	totals["texture_mem"] = RSG::utilities->get_rendering_info(RENDERING_INFO_TEXTURE_MEM_USED);
+	totals["buffer_mem"] = RSG::utilities->get_rendering_info(RENDERING_INFO_BUFFER_MEM_USED);
+	totals["video_mem"] = RSG::utilities->get_rendering_info(RENDERING_INFO_VIDEO_MEM_USED);
+
+	RenderingDevice *rd = RenderingDevice::get_singleton();
+	if (rd) {
+		totals["driver_total_memory"] = rd->get_driver_total_memory();
+		totals["driver_allocation_count"] = rd->get_driver_allocation_count();
+		totals["device_total_memory"] = rd->get_device_total_memory();
+		totals["device_allocation_count"] = rd->get_device_allocation_count();
+		Array by_type;
+		uint32_t type_count = rd->get_tracked_object_type_count();
+		for (uint32_t i = 0; i < type_count; i++) {
+			uint64_t driver_mem = rd->get_driver_memory_by_object_type(i);
+			uint64_t device_mem = rd->get_device_memory_by_object_type(i);
+			if (driver_mem == 0 && device_mem == 0) {
+				continue;
+			}
+			Dictionary entry;
+			entry["name"] = rd->get_tracked_object_name(i);
+			entry["driver_memory"] = driver_mem;
+			entry["driver_allocs"] = rd->get_driver_allocs_by_object_type(i);
+			entry["device_memory"] = device_mem;
+			entry["device_allocs"] = rd->get_device_allocs_by_object_type(i);
+			by_type.push_back(entry);
+		}
+		totals["tracked_object_types"] = by_type;
+	}
+	report["totals"] = totals;
+
+	Array render_targets = RSG::texture_storage->render_target_debug_report();
+	Array viewports = RSG::viewport->viewport_debug_report();
+	HashMap<RID, RID> viewport_by_render_target;
+	for (int i = 0; i < viewports.size(); i++) {
+		Dictionary vp = viewports[i];
+		RID rt = vp.get("render_target", RID());
+		if (rt.is_valid()) {
+			viewport_by_render_target[rt] = vp.get("rid", RID());
+		}
+	}
+	for (int i = 0; i < render_targets.size(); i++) {
+		Dictionary rt = render_targets[i];
+		RID rt_rid = rt.get("rid", RID());
+		const RID *vp_rid = viewport_by_render_target.getptr(rt_rid);
+		rt["viewport"] = vp_rid ? *vp_rid : RID();
+	}
+	report["render_targets"] = render_targets;
+	report["render_buffers"] = viewports;
+	report["shadows"] = RSG::light_storage->light_debug_report();
+
+	return report;
+}
+
+Dictionary RenderingServerDefault::get_vram_report() {
+	Dictionary report;
+	if (Thread::get_caller_id() != server_thread) {
+		command_queue.push_and_ret(this, &RenderingServerDefault::_get_vram_report, &report);
+	} else {
+		command_queue.flush_if_pending();
+		report = _get_vram_report();
+	}
+	report["resources"] = get_resource_usage_details();
+	return report;
+}
+
 RenderingDevice::DeviceType RenderingServerDefault::get_video_adapter_type() const {
 	return RSG::utilities->get_video_adapter_type();
 }

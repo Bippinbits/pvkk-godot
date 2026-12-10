@@ -826,6 +826,10 @@ public:
 	/* DEBUG */
 
 	virtual void resource_debug_usage(List<RS::ResourceInfo> *r_info) const override;
+	virtual Array render_target_debug_report() const override;
+
+	static uint64_t rd_texture_debug_vram(RID p_rd_texture);
+	static Dictionary rd_texture_debug_info(RID p_rd_texture);
 };
 
 } // namespace RendererRD

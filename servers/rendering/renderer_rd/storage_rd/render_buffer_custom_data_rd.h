@@ -31,6 +31,8 @@
 #pragma once
 
 #include "core/object/ref_counted.h"
+#include "core/templates/list.h"
+#include "core/templates/rid.h"
 
 class RenderSceneBuffersRD;
 
@@ -40,6 +42,7 @@ class RenderBufferCustomDataRD : public RefCounted {
 public:
 	virtual void configure(RenderSceneBuffersRD *p_render_buffers) = 0;
 	virtual void free_data() = 0; // called on cleanup
+	virtual void debug_get_textures(List<RID> *r_textures) const {}
 
 private:
 };

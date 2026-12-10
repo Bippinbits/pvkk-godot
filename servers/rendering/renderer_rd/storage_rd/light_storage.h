@@ -1147,6 +1147,8 @@ public:
 	virtual int get_directional_light_shadow_size(RID p_light_instance) override;
 	virtual void set_directional_shadow_count(int p_count) override;
 
+	virtual Dictionary light_debug_report() override;
+
 	Rect2i get_directional_shadow_rect();
 	void update_directional_shadow_atlas();
 

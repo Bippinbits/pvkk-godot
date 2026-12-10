@@ -2583,6 +2583,70 @@ void LightStorage::directional_shadow_atlas_set_size(int p_size, bool p_16_bits)
 	}
 }
 
+Dictionary LightStorage::light_debug_report() {
+	Dictionary report;
+
+	Array shadow_atlases;
+	for (const RID &rid : shadow_atlas_owner.get_owned_list()) {
+		ShadowAtlas *atlas = shadow_atlas_owner.get_or_null(rid);
+		if (atlas == nullptr) {
+			continue;
+		}
+		Dictionary entry;
+		entry["rid"] = rid;
+		entry["size"] = atlas->size;
+		entry["use_16_bits"] = atlas->use_16_bits;
+		Array subdivisions;
+		for (int i = 0; i < 4; i++) {
+			subdivisions.push_back(atlas->quadrants[i].subdivision);
+		}
+		entry["quadrant_subdivisions"] = subdivisions;
+		entry["shadow_owner_count"] = atlas->shadow_owners.size();
+		entry["vram"] = TextureStorage::rd_texture_debug_vram(atlas->depth);
+		shadow_atlases.push_back(entry);
+	}
+	report["shadow_atlases"] = shadow_atlases;
+
+	Dictionary directional;
+	directional["size"] = directional_shadow.size;
+	directional["use_16_bits"] = directional_shadow.use_16_bits;
+	directional["light_count"] = directional_shadow.light_count;
+	directional["vram"] = TextureStorage::rd_texture_debug_vram(directional_shadow.depth);
+	report["directional_shadow"] = directional;
+
+	Array cubemaps;
+	for (const KeyValue<int, ShadowCubemap> &E : shadow_cubemaps) {
+		Dictionary entry;
+		entry["size"] = E.key;
+		entry["vram"] = TextureStorage::rd_texture_debug_vram(E.value.cubemap);
+		cubemaps.push_back(entry);
+	}
+	report["shadow_cubemaps"] = cubemaps;
+
+	Array reflection_atlases;
+	for (const RID &rid : reflection_atlas_owner.get_owned_list()) {
+		ReflectionAtlas *atlas = reflection_atlas_owner.get_or_null(rid);
+		if (atlas == nullptr) {
+			continue;
+		}
+		Dictionary entry;
+		entry["rid"] = rid;
+		entry["size"] = atlas->size;
+		entry["count"] = atlas->count;
+		entry["reflection_texture_size"] = atlas->reflection_texture_size;
+		uint64_t vram = TextureStorage::rd_texture_debug_vram(atlas->reflection) + TextureStorage::rd_texture_debug_vram(atlas->color_buffer) + TextureStorage::rd_texture_debug_vram(atlas->depth_buffer);
+		if (atlas->render_buffers.is_valid()) {
+			Dictionary rb = atlas->render_buffers->get_debug_report();
+			vram += uint64_t(rb.get("vram", 0));
+		}
+		entry["vram"] = vram;
+		reflection_atlases.push_back(entry);
+	}
+	report["reflection_atlases"] = reflection_atlases;
+
+	return report;
+}
+
 void LightStorage::set_directional_shadow_count(int p_count) {
 	directional_shadow.light_count = p_count;
 	directional_shadow.current_light = 0;

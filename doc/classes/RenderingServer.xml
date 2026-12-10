@@ -1731,6 +1731,14 @@
 				[b]Note:[/b] When running a headless or server binary, this function returns an empty string.
 			</description>
 		</method>
+		<method name="get_vram_report">
+			<return type="Dictionary" />
+			<description>
+				Returns a breakdown of video memory usage, collected on the rendering thread. The dictionary has the keys [code]totals[/code] (memory counters, including [RenderingDevice] driver and device tracking), [code]render_targets[/code] (one dictionary per render target with its size, format and texture sizes), [code]render_buffers[/code] (one dictionary per viewport with its 3D settings and the textures of its 3D render buffers), [code]shadows[/code] (shadow atlases, the directional shadow atlas, shadow cubemaps and reflection atlases) and [code]resources[/code] (the same entries as [method get_resource_usage_details]). All memory values are in bytes. RIDs can be matched against [method Viewport.get_viewport_rid] and [method Resource.get_rid] of [method Viewport.get_texture].
+				[b]Note:[/b] Driver and device memory tracking only reports non-zero values on Vulkan in debug builds started with [code]--extra-gpu-memory-tracking[/code].
+				[b]Note:[/b] This synchronizes with the rendering thread and walks every allocation, so it is expensive. Call it on demand, never per frame.
+			</description>
+		</method>
 		<method name="get_white_texture">
 			<return type="RID" />
 			<description>

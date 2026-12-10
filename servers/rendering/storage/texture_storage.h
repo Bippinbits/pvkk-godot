@@ -196,4 +196,5 @@ public:
 	/* DEBUG */
 
 	virtual void resource_debug_usage(List<RS::ResourceInfo> *r_info) const = 0;
+	virtual Array render_target_debug_report() const { return Array(); }
 };

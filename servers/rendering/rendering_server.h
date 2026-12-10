@@ -466,6 +466,7 @@ public:
 	virtual void resource_debug_usage(List<ResourceInfo> *r_info) const = 0;
 
 	TypedArray<Dictionary> get_resource_usage_details() const;
+	virtual Dictionary get_vram_report() { return Dictionary(); }
 
 protected:
 #ifndef DISABLE_DEPRECATED

@@ -318,6 +318,8 @@ public:
 	int get_total_draw_calls_used() const;
 	int get_num_viewports_with_motion_vectors() const;
 
+	Array viewport_debug_report() const;
+
 	// Workaround for setting this on thread.
 	void call_set_vsync_mode(DisplayServer::VSyncMode p_mode, DisplayServer::WindowID p_window);
 

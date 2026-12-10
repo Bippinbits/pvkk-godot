@@ -99,6 +99,12 @@ public:
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 		virtual void free_data() override;
+		virtual void debug_get_textures(List<RID> *r_textures) const override {
+			for (const RID &rid : reduce) {
+				r_textures->push_back(rid);
+			}
+			r_textures->push_back(current);
+		}
 
 		void set_prefer_raster_effects(bool p_prefer_raster_effects);
 	};

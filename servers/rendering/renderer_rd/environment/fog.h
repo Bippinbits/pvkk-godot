@@ -337,6 +337,14 @@ public:
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override {}
 		virtual void free_data() override {}
+		virtual void debug_get_textures(List<RID> *r_textures) const override {
+			r_textures->push_back(light_density_map);
+			r_textures->push_back(prev_light_density_map);
+			r_textures->push_back(fog_map);
+			r_textures->push_back(density_map);
+			r_textures->push_back(light_map);
+			r_textures->push_back(emissive_map);
+		}
 
 		bool sync_gi_dependent_sets_validity(bool p_ensure_freed = false);
 

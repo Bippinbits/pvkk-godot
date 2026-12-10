@@ -679,6 +679,7 @@ public:
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override {}
 		virtual void free_data() override;
+		virtual void debug_get_textures(List<RID> *r_textures) const override;
 		~SDFGI();
 
 		void create(RID p_env, const Vector3 &p_world_position, uint32_t p_requested_history_size, GI *p_gi);

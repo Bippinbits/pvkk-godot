@@ -103,6 +103,8 @@ class RenderingServerDefault : public RenderingServer {
 
 	void _call_on_render_thread(const Callable &p_callable);
 
+	Dictionary _get_vram_report();
+
 public:
 	//if editor is redrawing when it shouldn't, enable this and put a breakpoint in _changes_changed()
 	//#define DEBUG_CHANGES
@@ -1142,7 +1144,7 @@ public:
 	FUNC0RC(String, get_video_adapter_name)
 	FUNC0RC(String, get_video_adapter_vendor)
 	FUNC0RC(String, get_video_adapter_api_version)
-	FUNC1C(resource_debug_usage, List<ResourceInfo> *)
+	FUNC1SC(resource_debug_usage, List<ResourceInfo> *)
 
 #undef server_name
 #undef ServerName
@@ -1154,6 +1156,8 @@ public:
 
 	virtual uint64_t get_rendering_info(RenderingInfo p_info) override;
 	virtual RenderingDevice::DeviceType get_video_adapter_type() const override;
+
+	virtual Dictionary get_vram_report() override;
 
 	virtual void set_frame_profiling_enabled(bool p_enable) override;
 	virtual Vector<FrameProfileArea> get_frame_profile() override;

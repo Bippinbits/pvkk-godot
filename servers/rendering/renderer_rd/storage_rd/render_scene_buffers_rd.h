@@ -245,6 +245,8 @@ public:
 	virtual Size2i get_internal_size() const override { return internal_size; }
 	virtual uint32_t get_jitter_phase_count() const override { return jitter_phase_count; }
 
+	virtual Dictionary get_debug_report() const override;
+
 	uint64_t get_auto_exposure_version() const { return auto_exposure_version; }
 	void set_auto_exposure_version(const uint64_t p_auto_exposure_version) { auto_exposure_version = p_auto_exposure_version; }
 

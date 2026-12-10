@@ -1761,6 +1761,42 @@ void RendererViewport::call_set_vsync_mode(DisplayServer::VSyncMode p_mode, Disp
 	DisplayServer::get_singleton()->window_set_vsync_mode(p_mode, p_window);
 }
 
+Array RendererViewport::viewport_debug_report() const {
+	Array result;
+	for (const RID &rid : viewport_owner.get_owned_list()) {
+		Viewport *vp = viewport_owner.get_or_null(rid);
+		if (vp == nullptr) {
+			continue;
+		}
+		Dictionary entry;
+		entry["rid"] = rid;
+		entry["parent"] = vp->parent;
+		entry["active"] = active_viewports.has(vp);
+		entry["size"] = vp->size;
+		entry["view_count"] = vp->view_count;
+		entry["update_mode"] = int64_t(vp->update_mode);
+		entry["disable_3d"] = vp->disable_3d;
+		entry["use_xr"] = vp->use_xr;
+		entry["render_target"] = vp->render_target;
+		entry["texture"] = vp->render_target.is_valid() ? RSG::texture_storage->render_target_get_texture(vp->render_target) : RID();
+		entry["scaling_3d_mode"] = int64_t(vp->scaling_3d_mode);
+		entry["scaling_3d_scale"] = vp->scaling_3d_scale;
+		entry["msaa_2d"] = int64_t(vp->msaa_2d);
+		entry["msaa_3d"] = int64_t(vp->msaa_3d);
+		entry["screen_space_aa"] = int64_t(vp->screen_space_aa);
+		entry["use_taa"] = vp->use_taa;
+		entry["use_hdr_2d"] = vp->use_hdr_2d;
+		entry["shadow_atlas"] = vp->shadow_atlas;
+		entry["shadow_atlas_size"] = vp->shadow_atlas_size;
+		entry["shadow_atlas_16_bits"] = vp->shadow_atlas_16_bits;
+		if (vp->render_buffers.is_valid()) {
+			entry["render_buffers"] = vp->render_buffers->get_debug_report();
+		}
+		result.push_back(entry);
+	}
+	return result;
+}
+
 int RendererViewport::get_total_objects_drawn() const {
 	return total_objects_drawn;
 }

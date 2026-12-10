@@ -4555,3 +4555,76 @@ void TextureStorage::resource_debug_usage(List<RS::ResourceInfo> *r_info) const 
 		r_info->push_back(info);
 	}
 }
+
+uint64_t TextureStorage::rd_texture_debug_vram(RID p_rd_texture) {
+	RD *rd = RD::get_singleton();
+	if (p_rd_texture.is_null() || !rd->texture_is_valid(p_rd_texture) || rd->texture_is_shared(p_rd_texture)) {
+		return 0;
+	}
+	return rd->texture_get_memory_usage(p_rd_texture);
+}
+
+Dictionary TextureStorage::rd_texture_debug_info(RID p_rd_texture) {
+	Dictionary info;
+	RD *rd = RD::get_singleton();
+	if (p_rd_texture.is_null() || !rd->texture_is_valid(p_rd_texture)) {
+		return info;
+	}
+	RD::TextureFormat tf = rd->texture_get_format(p_rd_texture);
+	bool shared = rd->texture_is_shared(p_rd_texture);
+	info["width"] = tf.width;
+	info["height"] = tf.height;
+	info["depth"] = tf.depth;
+	info["layers"] = tf.array_layers;
+	info["mipmaps"] = tf.mipmaps;
+	info["format"] = int64_t(tf.format);
+	info["samples"] = 1 << int(tf.samples);
+	info["shared"] = shared;
+	info["vram"] = shared ? 0 : rd->texture_get_memory_usage(p_rd_texture);
+	return info;
+}
+
+Array TextureStorage::render_target_debug_report() const {
+	Array result;
+	for (const RID &rid : render_target_owner.get_owned_list()) {
+		RenderTarget *rt = render_target_owner.get_or_null(rid);
+		if (rt == nullptr) {
+			continue;
+		}
+
+		Dictionary textures;
+		uint64_t total = 0;
+		auto add_texture = [&](const char *p_name, RID p_rd_texture) {
+			Dictionary info = rd_texture_debug_info(p_rd_texture);
+			if (info.is_empty()) {
+				return;
+			}
+			textures[p_name] = info;
+			total += uint64_t(info["vram"]);
+		};
+		add_texture("color", rt->color);
+		add_texture("color_multisample", rt->color_multisample);
+		add_texture("backbuffer", rt->backbuffer);
+		add_texture("sdf_buffer_write", rt->sdf_buffer_write);
+		add_texture("sdf_buffer_process_0", rt->sdf_buffer_process[0]);
+		add_texture("sdf_buffer_process_1", rt->sdf_buffer_process[1]);
+		add_texture("sdf_buffer_read", rt->sdf_buffer_read);
+
+		Dictionary entry;
+		entry["rid"] = rid;
+		entry["texture"] = rt->texture;
+		entry["size"] = rt->size;
+		entry["view_count"] = rt->view_count;
+		entry["color_format"] = int64_t(rt->color_format);
+		entry["msaa_2d"] = int64_t(rt->msaa);
+		entry["use_hdr"] = rt->use_hdr;
+		entry["is_transparent"] = rt->is_transparent;
+		entry["sdf_enabled"] = rt->sdf_enabled;
+		entry["was_used"] = rt->was_used;
+		entry["has_override"] = rt->overridden.color.is_valid();
+		entry["textures"] = textures;
+		entry["vram"] = total;
+		result.push_back(entry);
+	}
+	return result;
+}
