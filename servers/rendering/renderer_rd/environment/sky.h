@@ -231,6 +231,7 @@ public:
 	struct SkyShader {
 		SkyShaderRD shader;
 		ShaderCompiler compiler;
+		Mutex compiler_mutex;
 
 		RID default_shader;
 		RID default_material;

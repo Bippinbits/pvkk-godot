@@ -288,6 +288,7 @@ private:
 
 		ParticlesShaderRD shader;
 		ShaderCompiler compiler;
+		Mutex compiler_mutex;
 
 		RID default_shader;
 		RID default_material;

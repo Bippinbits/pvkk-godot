@@ -127,6 +127,7 @@ private:
 		};
 
 		ShaderCompiler compiler;
+		Mutex compiler_mutex;
 		VolumetricFogShaderRD shader;
 		RID volume_ubo;
 
