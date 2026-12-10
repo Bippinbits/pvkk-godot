@@ -127,6 +127,11 @@ private:
 		uint64_t emission_curve : 1;
 		uint64_t has_initial_ramp : 1;
 		uint64_t orbit_uses_curve_xyz : 1;
+		// The fields above use 41 bits; the rest would be padding. operator== and hash()
+		// read the whole struct (memcmp, hash_djb2_buffer), but padding bits need not stay
+		// zero when the compiler copies the key, so two equal keys could compare unequal.
+		// A named field keeps every bit part of the value.
+		uint64_t unused_bits : 64 - (PARAM_MAX + 1 + PARTICLE_FLAG_MAX + 3 + 1 + 1 + 3 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1);
 
 		MaterialKey() {
 			memset(this, 0, sizeof(MaterialKey));
@@ -142,6 +147,8 @@ private:
 			return memcmp(this, &p_key, sizeof(MaterialKey)) < 0;
 		}
 	};
+
+	static_assert(sizeof(MaterialKey) == sizeof(uint64_t), "MaterialKey must be exactly 64 bits, with no padding.");
 
 	struct ShaderData {
 		RID shader;
