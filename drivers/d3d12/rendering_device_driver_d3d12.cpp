@@ -6439,33 +6439,54 @@ Error RenderingDeviceDriverD3D12::_initialize_breadcrumb_buffer() {
 	return OK;
 }
 
+// A removed device or exhausted video memory leaves nothing to render with: every later
+// call fails too, and a release build then crashes on the first result nobody checks, each
+// time somewhere else. Stop at the first failing call instead, with the reason.
 void RenderingDeviceDriverD3D12::_check_fatal_result(HRESULT p_result) {
-	if (p_result == E_OUTOFMEMORY) {
-		String allocator_state;
-		if (allocator != nullptr) {
-			D3D12MA::TotalStatistics stats;
-			allocator->CalculateStatistics(&stats);
-			allocator_state = vformat(" Allocator held %d MiB in %d allocations.",
-					stats.Total.Stats.BlockBytes / (1024 * 1024), stats.Total.Stats.AllocationCount);
-		}
-		CRASH_NOW_MSG("Out of GPU memory: a Direct3D 12 allocation failed with E_OUTOFMEMORY." + allocator_state);
+	switch (p_result) {
+		case E_OUTOFMEMORY:
+			_crash_out_of_video_memory();
+			break;
+		case DXGI_ERROR_DEVICE_REMOVED:
+		case DXGI_ERROR_DEVICE_HUNG:
+		case DXGI_ERROR_DEVICE_RESET:
+		case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+			_crash_device_removed(p_result);
+			break;
+		default:
+			// Any other failure is the caller's to handle, unless the device is gone and this is the first call to notice.
+			if (FAILED(p_result) && device != nullptr && device->GetDeviceRemovedReason() != S_OK) {
+				_crash_device_removed(p_result);
+			}
+			break;
+	}
+}
+
+_NO_INLINE_ void RenderingDeviceDriverD3D12::_crash_device_removed(HRESULT p_result) {
+	if (device != nullptr) {
+		_report_device_removed();
+	} else {
+		ERR_PRINT("D3D12 Device was removed but no device was available.");
 	}
 
-	if (p_result == DXGI_ERROR_DEVICE_REMOVED) {
-		if (device != nullptr) {
-			_report_device_removed();
-		} else {
-			ERR_PRINT("D3D12 Device was removed but no device was available.");
-		}
-
-		if (breadcrumb_buffer_data != nullptr) {
-			RenderingDeviceCommons::print_breadcrumb_buffer_info(breadcrumb_id, reinterpret_cast<const uint32_t *>(breadcrumb_buffer_data), BREADCRUMB_BUFFER_ENTRIES);
-		} else {
-			ERR_PRINT("Breadcrumb buffer was never allocated. Can't show last known breadcrumbs.");
-		}
-
-		CRASH_NOW_MSG("The D3D12 device was removed. This could be due to a driver issue, a hardware issue, or the driver resetting itself because it was unresponsive for too long (TDR).");
+	if (breadcrumb_buffer_data != nullptr) {
+		RenderingDeviceCommons::print_breadcrumb_buffer_info(breadcrumb_id, reinterpret_cast<const uint32_t *>(breadcrumb_buffer_data), BREADCRUMB_BUFFER_ENTRIES);
+	} else {
+		ERR_PRINT("Breadcrumb buffer was never allocated. Can't show last known breadcrumbs.");
 	}
+
+	CRASH_NOW_MSG(vformat("The D3D12 device was removed: a call returned 0x%08ux. This could be due to a driver issue, a hardware issue, or the driver resetting itself because it was unresponsive for too long (TDR).", (uint64_t)p_result));
+}
+
+_NO_INLINE_ void RenderingDeviceDriverD3D12::_crash_out_of_video_memory() {
+	String allocator_state;
+	if (allocator != nullptr) {
+		D3D12MA::TotalStatistics stats;
+		allocator->CalculateStatistics(&stats);
+		allocator_state = vformat(" Allocator held %d MiB in %d allocations.",
+				stats.Total.Stats.BlockBytes / (1024 * 1024), stats.Total.Stats.AllocationCount);
+	}
+	CRASH_NOW_MSG("Out of GPU memory: a Direct3D 12 allocation failed with E_OUTOFMEMORY." + allocator_state + _get_video_memory_info());
 }
 
 bool RenderingDeviceDriverD3D12::_succeeded(HRESULT p_result) {

@@ -214,6 +214,8 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 	void _report_device_removed();
 	String _get_video_memory_info();
 	void _check_fatal_result(HRESULT p_result);
+	void _crash_device_removed(HRESULT p_result);
+	void _crash_out_of_video_memory();
 	bool _succeeded(HRESULT p_result);
 	bool _failed(HRESULT p_result);
 	void _set_object_name(ID3D12Object *p_object, String p_object_name);
