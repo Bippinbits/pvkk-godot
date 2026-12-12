@@ -96,6 +96,7 @@ private:
 	};
 
 	VkInstance instance = VK_NULL_HANDLE;
+	uint32_t live_device_count = 0;
 	uint32_t instance_api_version = VK_API_VERSION_1_0;
 	HashMap<CharString, bool> requested_instance_extensions;
 	HashSet<CharString> enabled_instance_extension_names;
@@ -155,6 +156,8 @@ public:
 	};
 
 	VkInstance instance_get() const;
+	void device_created() { live_device_count++; }
+	void device_destroyed() { live_device_count--; }
 	VkPhysicalDevice physical_device_get(uint32_t p_device_index) const;
 	uint32_t queue_family_get_count(uint32_t p_device_index) const;
 	VkQueueFamilyProperties queue_family_get(uint32_t p_device_index, uint32_t p_queue_family_index) const;

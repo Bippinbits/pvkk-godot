@@ -6419,7 +6419,7 @@ void RenderingDevice::_free_internal(RID p_id) {
 		index_array_owner.free(p_id);
 	} else if (shader_owner.owns(p_id)) {
 		Shader *shader = shader_owner.get_or_null(p_id);
-		if (shader->driver_id) { // Not placeholder?
+		if (shader->driver_id && !exiting) { // Not placeholder?
 			frames[frame].shaders_to_dispose_of.push_back(*shader);
 		}
 		shader_owner.free(p_id);
@@ -6469,6 +6469,15 @@ void RenderingDevice::_free_internal(RID p_id) {
 	}
 
 	frames_pending_resources_for_processing = uint32_t(frames.size());
+}
+
+void RenderingDevice::begin_shutdown() {
+	if (is_main_instance && render_thread_id != Thread::get_caller_id() && RenderingServer::get_singleton() && !RenderingServer::get_singleton()->is_on_render_thread()) {
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &RenderingDevice::begin_shutdown));
+		return;
+	}
+
+	exiting = true;
 }
 
 // The full list of resources that can be named is in the VkObjectType enum.

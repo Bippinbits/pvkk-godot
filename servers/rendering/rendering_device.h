@@ -1640,6 +1640,8 @@ public:
 private:
 	void _free_pending_resources(int p_frame);
 
+	bool exiting = false;
+
 	uint64_t texture_memory = 0;
 	uint64_t buffer_memory = 0;
 
@@ -1669,6 +1671,7 @@ public:
 	void _set_max_fps(int p_max_fps);
 
 	void free_rid(RID p_rid);
+	void begin_shutdown();
 #ifndef DISABLE_DEPRECATED
 	[[deprecated("Use `free_rid()` instead.")]] void free(RID p_rid) {
 		free_rid(p_rid);

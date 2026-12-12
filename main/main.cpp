@@ -75,6 +75,7 @@
 #include "servers/display/display_server.h"
 #include "servers/movie_writer/movie_writer.h"
 #include "servers/register_server_types.h"
+#include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
@@ -5548,6 +5549,10 @@ void Main::cleanup(bool p_force) {
 	// --export/--import can bypass and/or finish faster than the existing check to remove the lock file.
 	if (OS::get_singleton()->get_exit_code() == EXIT_SUCCESS) {
 		OS::get_singleton()->remove_lock_file();
+	}
+
+	if (RenderingDevice::get_singleton()) {
+		RenderingDevice::get_singleton()->begin_shutdown();
 	}
 
 	// Flush before uninitializing the scene, but delete the MessageQueue as late as possible.

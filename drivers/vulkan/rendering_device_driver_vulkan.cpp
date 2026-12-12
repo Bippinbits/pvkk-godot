@@ -1276,6 +1276,8 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		ERR_FAIL_COND_V(err != VK_SUCCESS, ERR_CANT_CREATE);
 	}
 
+	context_driver->device_created();
+
 	for (uint32_t i = 0; i < queue_families.size(); i++) {
 		for (uint32_t j = 0; j < queue_families[i].size(); j++) {
 			vkGetDeviceQueue(vk_device, i, j, &queue_families[i][j].queue);
@@ -6508,5 +6510,6 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 
 	if (vk_device != VK_NULL_HANDLE) {
 		vkDestroyDevice(vk_device, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DEVICE));
+		context_driver->device_destroyed();
 	}
 }
