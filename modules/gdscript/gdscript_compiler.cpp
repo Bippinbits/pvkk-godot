@@ -2350,6 +2350,7 @@ bool GDScriptCompiler::_notification_filter(const GDScriptParser::SuiteNode *p_s
 }
 
 GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_script, const GDScriptParser::ClassNode *p_class, const GDScriptParser::FunctionNode *p_func, bool p_for_ready, bool p_for_lambda) {
+	Engine::boot_tick();
 	r_error = OK;
 	CodeGen codegen;
 	codegen.generator = memnew(GDScriptByteCodeGenerator);

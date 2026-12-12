@@ -6091,6 +6091,8 @@ LRESULT DisplayServerWindows::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 				_process_key_events();
 				if (!Main::is_iterating()) {
 					Main::iteration();
+				} else {
+					Main::boot_screen_timer_tick();
 				}
 				_THREAD_SAFE_LOCK_
 			} else if (wParam == windows[window_id].activate_timer_id) {

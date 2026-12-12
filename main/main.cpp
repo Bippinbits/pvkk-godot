@@ -3016,6 +3016,329 @@ Error _parse_resource_dummy(void *p_data, VariantParser::Stream *p_stream, Ref<R
 	return OK;
 }
 
+class BootScreen {
+	static inline bool active = false;
+	static inline bool ticking = false;
+	static inline bool drawing = false;
+	static inline uint64_t interval_usec = 33333;
+	static inline uint64_t last_draw_usec = 0;
+	static inline Color clear_color;
+	static inline Ref<Image> background;
+	static inline Ref<Image> shade;
+	static inline Ref<Image> logo_source;
+	static inline Ref<Image> spinner_source;
+	static inline Ref<Image> logo_scaled;
+	static inline Ref<Image> spinner_scaled;
+	static inline Vector2 design_size = Vector2(1152, 648);
+	static inline Vector2 logo_offset;
+	static inline Vector2 spinner_offset;
+	static inline float asset_scale = 1.0;
+	static inline float stretch_scale = 1.0;
+	static inline float spinner_speed = 1.0;
+	static inline Size2i layout_size;
+	static inline Rect2 background_rect;
+	static inline Rect2 shade_rect = Rect2(0, 0, 1, 1);
+	static inline Rect2 logo_rect;
+	static inline Rect2 spinner_rect;
+
+	static Ref<Image> _load_image(const String &p_path) {
+		String path = p_path.strip_edges();
+		if (path.begins_with("uid://")) {
+			const ResourceUID::ID id = ResourceUID::get_singleton()->text_to_id(path);
+			path = ResourceUID::get_singleton()->has_id(id) ? ResourceUID::get_singleton()->get_id_path(id).strip_edges() : String();
+		}
+		if (path.is_empty()) {
+			return Ref<Image>();
+		}
+		Ref<Image> image;
+		image.instantiate();
+		if (ImageLoader::load_image(path, image) != OK || image->is_empty()) {
+			ERR_PRINT(vformat("Animated boot splash: could not load image '%s'.", path));
+			return Ref<Image>();
+		}
+		image->clear_mipmaps();
+		if (image->is_compressed()) {
+			image->decompress();
+		}
+		image->convert(Image::FORMAT_RGBA8);
+		return image;
+	}
+
+	static Ref<Image> _scaled_copy(const Ref<Image> &p_source, const Size2i &p_size) {
+		Ref<Image> image = Image::create_from_data(p_source->get_width(), p_source->get_height(), false, Image::FORMAT_RGBA8, p_source->get_data());
+		if (p_size != p_source->get_size()) {
+			image->resize(p_size.x, p_size.y, Image::INTERPOLATE_LANCZOS);
+		}
+		return image;
+	}
+
+	static Rect2 _place(const Ref<Image> &p_source, const Vector2 &p_offset, float p_scale, const Size2i &p_window_size, Ref<Image> &r_scaled) {
+		if (p_source.is_null()) {
+			r_scaled.unref();
+			return Rect2();
+		}
+		const Vector2 size_f = Vector2(p_source->get_size()) / asset_scale * p_scale;
+		const Size2i size = Size2i(MAX(1, int(Math::round(size_f.x))), MAX(1, int(Math::round(size_f.y))));
+		r_scaled = _scaled_copy(p_source, size);
+		const Vector2 position = (Vector2(p_window_size) * 0.5 + p_offset * p_scale - Vector2(size) * 0.5).round();
+		return Rect2(position / Vector2(p_window_size), Vector2(size) / Vector2(p_window_size));
+	}
+
+	static void _update_layout(const Size2i &p_window_size) {
+		const float scale = MIN(p_window_size.x / design_size.x, p_window_size.y / design_size.y) * stretch_scale;
+		background_rect = RenderingServer::get_splash_stretched_screen_rect(background->get_size(), p_window_size, RenderingServer::SPLASH_STRETCH_MODE_COVER);
+		background_rect.position /= Vector2(p_window_size);
+		background_rect.size /= Vector2(p_window_size);
+		logo_rect = _place(logo_source, logo_offset, scale, p_window_size, logo_scaled);
+		spinner_rect = _place(spinner_source, spinner_offset, scale, p_window_size, spinner_scaled);
+		layout_size = p_window_size;
+	}
+
+	static Ref<Image> _rotated(const Ref<Image> &p_image, float p_angle) {
+		const int width = p_image->get_width();
+		const int height = p_image->get_height();
+		const Vector<uint8_t> source = p_image->get_data();
+		const uint8_t *src = source.ptr();
+		Vector<uint8_t> result;
+		result.resize(width * height * 4);
+		uint8_t *dst = result.ptrw();
+
+		const float c = Math::cos(p_angle);
+		const float s = Math::sin(p_angle);
+		const float cx = width * 0.5f;
+		const float cy = height * 0.5f;
+
+		for (int y = 0; y < height; y++) {
+			for (int x = 0; x < width; x++) {
+				const float px = x + 0.5f - cx;
+				const float py = y + 0.5f - cy;
+				const float sx = c * px + s * py + cx - 0.5f;
+				const float sy = -s * px + c * py + cy - 0.5f;
+				const int x0 = int(Math::floor(sx));
+				const int y0 = int(Math::floor(sy));
+				const float fx = sx - x0;
+				const float fy = sy - y0;
+				float accum[4] = { 0, 0, 0, 0 };
+				for (int j = 0; j < 2; j++) {
+					const int yy = y0 + j;
+					if (yy < 0 || yy >= height) {
+						continue;
+					}
+					const float wy = j == 0 ? 1.0f - fy : fy;
+					for (int i = 0; i < 2; i++) {
+						const int xx = x0 + i;
+						if (xx < 0 || xx >= width) {
+							continue;
+						}
+						const float w = wy * (i == 0 ? 1.0f - fx : fx);
+						const uint8_t *p = &src[(yy * width + xx) * 4];
+						const float a = p[3] * w;
+						accum[0] += p[0] * a;
+						accum[1] += p[1] * a;
+						accum[2] += p[2] * a;
+						accum[3] += a;
+					}
+				}
+				uint8_t *d = &dst[(y * width + x) * 4];
+				if (accum[3] > 0.0f) {
+					d[0] = uint8_t(CLAMP(accum[0] / accum[3] + 0.5f, 0.0f, 255.0f));
+					d[1] = uint8_t(CLAMP(accum[1] / accum[3] + 0.5f, 0.0f, 255.0f));
+					d[2] = uint8_t(CLAMP(accum[2] / accum[3] + 0.5f, 0.0f, 255.0f));
+					d[3] = uint8_t(CLAMP(accum[3] + 0.5f, 0.0f, 255.0f));
+				} else {
+					d[0] = d[1] = d[2] = d[3] = 0;
+				}
+			}
+		}
+		return Image::create_from_data(width, height, false, Image::FORMAT_RGBA8, result);
+	}
+
+	static void _draw() {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		DisplayServer *ds = DisplayServer::get_singleton();
+		if (rs == nullptr || ds == nullptr || !rs->boot_screen_is_available()) {
+			return;
+		}
+		if (rs->boot_screen_get_pending_frames() >= 2) {
+			return;
+		}
+		const Size2i window_size = ds->window_get_size(DisplayServer::MAIN_WINDOW_ID);
+		if (window_size.x <= 0 || window_size.y <= 0) {
+			return;
+		}
+
+		drawing = true;
+		if (window_size != layout_size) {
+			_update_layout(window_size);
+		}
+
+		Vector<RenderingServer::BootScreenLayer> layers;
+		RenderingServer::BootScreenLayer layer;
+		layer.image = background;
+		layer.rect = background_rect;
+		layers.push_back(layer);
+		layer.image = shade;
+		layer.rect = shade_rect;
+		layers.push_back(layer);
+		layer.image = logo_scaled;
+		layer.rect = logo_rect;
+		layers.push_back(layer);
+		if (spinner_scaled.is_valid()) {
+			const double turns = Math::fmod(OS::get_singleton()->get_ticks_msec() * 0.001 * spinner_speed, 1.0);
+			layer.image = _rotated(spinner_scaled, float(turns * Math::TAU));
+		} else {
+			layer.image.unref();
+		}
+		layer.rect = spinner_rect;
+		layers.push_back(layer);
+
+		rs->boot_screen_draw(layers, clear_color);
+		drawing = false;
+	}
+
+	static void _tick() {
+		if (!active || ticking || drawing || !Thread::is_main_thread()) {
+			return;
+		}
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (now - last_draw_usec < interval_usec) {
+			return;
+		}
+		ticking = true;
+		last_draw_usec = now;
+		if (DisplayServer::get_singleton() != nullptr) {
+			DisplayServer::get_singleton()->process_events();
+		}
+		_draw();
+		ticking = false;
+	}
+
+public:
+	static bool is_active() { return active; }
+
+	static void define_settings() {
+		GLOBAL_DEF_BASIC("application/boot_splash/animated/enabled", false);
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::STRING, "application/boot_splash/animated/background", PROPERTY_HINT_FILE, "*.png,*.jpg,*.jpeg"), String());
+		GLOBAL_DEF_BASIC("application/boot_splash/animated/background_modulate", Color(1, 1, 1, 1));
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::STRING, "application/boot_splash/animated/shade", PROPERTY_HINT_FILE, "*.png"), String());
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::STRING, "application/boot_splash/animated/logo", PROPERTY_HINT_FILE, "*.png"), String());
+		GLOBAL_DEF_BASIC("application/boot_splash/animated/logo_offset", Vector2());
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::STRING, "application/boot_splash/animated/spinner", PROPERTY_HINT_FILE, "*.png"), String());
+		GLOBAL_DEF_BASIC("application/boot_splash/animated/spinner_offset", Vector2());
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "application/boot_splash/animated/spinner_speed", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater,suffix:turns/s"), 1.0);
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "application/boot_splash/animated/asset_scale", PROPERTY_HINT_RANGE, "0.25,4,0.01,or_greater"), 1.0);
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "application/boot_splash/animated/fps", PROPERTY_HINT_RANGE, "1,120,1"), 30);
+	}
+
+	static bool begin() {
+		const bool enabled = GLOBAL_GET("application/boot_splash/animated/enabled");
+		const String background_path = GLOBAL_GET("application/boot_splash/animated/background");
+		const Color background_modulate = GLOBAL_GET("application/boot_splash/animated/background_modulate");
+		const String shade_path = GLOBAL_GET("application/boot_splash/animated/shade");
+		const String logo_path = GLOBAL_GET("application/boot_splash/animated/logo");
+		const Vector2 logo_offset_setting = GLOBAL_GET("application/boot_splash/animated/logo_offset");
+		const String spinner_path = GLOBAL_GET("application/boot_splash/animated/spinner");
+		const Vector2 spinner_offset_setting = GLOBAL_GET("application/boot_splash/animated/spinner_offset");
+		const float spinner_speed_setting = GLOBAL_GET("application/boot_splash/animated/spinner_speed");
+		const float asset_scale_setting = GLOBAL_GET("application/boot_splash/animated/asset_scale");
+		const int fps = GLOBAL_GET("application/boot_splash/animated/fps");
+
+		if (!enabled || OS::get_singleton()->has_environment("GODOT_CLASSIC_BOOT_SPLASH")) {
+			return false;
+		}
+
+		background = _load_image(background_path);
+		if (background.is_null()) {
+			return false;
+		}
+		if (background_modulate != Color(1, 1, 1, 1)) {
+			Vector<uint8_t> data = background->get_data();
+			uint8_t *w = data.ptrw();
+			const int64_t pixel_count = int64_t(background->get_width()) * background->get_height();
+			const float mod[4] = { background_modulate.r, background_modulate.g, background_modulate.b, background_modulate.a };
+			for (int64_t i = 0; i < pixel_count; i++) {
+				for (int ch = 0; ch < 4; ch++) {
+					w[i * 4 + ch] = uint8_t(CLAMP(w[i * 4 + ch] * mod[ch] + 0.5f, 0.0f, 255.0f));
+				}
+			}
+			background = Image::create_from_data(background->get_width(), background->get_height(), false, Image::FORMAT_RGBA8, data);
+		}
+		shade = _load_image(shade_path);
+		logo_source = _load_image(logo_path);
+		if (logo_source.is_valid()) {
+			logo_source->fix_alpha_edges();
+		}
+		spinner_source = _load_image(spinner_path);
+		if (spinner_source.is_valid()) {
+			spinner_source->fix_alpha_edges();
+		}
+
+		logo_offset = logo_offset_setting;
+		spinner_offset = spinner_offset_setting;
+		spinner_speed = spinner_speed_setting;
+		asset_scale = MAX(0.01f, asset_scale_setting);
+		interval_usec = 1000000 / CLAMP(fps, 1, 120);
+		clear_color = GLOBAL_GET("application/boot_splash/bg_color");
+		design_size = Vector2(MAX(1, int(GLOBAL_GET("display/window/size/viewport_width"))), MAX(1, int(GLOBAL_GET("display/window/size/viewport_height"))));
+		stretch_scale = MAX(0.01f, float(GLOBAL_GET("display/window/stretch/scale")));
+		layout_size = Size2i();
+		last_draw_usec = 0;
+
+		active = true;
+		Main::iterating++;
+		if (Input::get_singleton() != nullptr) {
+			Input::get_singleton()->set_events_held(true);
+		}
+		Engine::set_boot_tick_func(&BootScreen::_tick);
+		return true;
+	}
+
+	static void draw_now() {
+		if (!active || drawing) {
+			return;
+		}
+		last_draw_usec = OS::get_singleton()->get_ticks_usec();
+		_draw();
+	}
+
+	static void timer_tick() {
+		if (!active || drawing || !Thread::is_main_thread()) {
+			return;
+		}
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (now - last_draw_usec < interval_usec) {
+			return;
+		}
+		last_draw_usec = now;
+		_draw();
+	}
+
+	static void finish() {
+		if (!active) {
+			return;
+		}
+		Engine::set_boot_tick_func(nullptr);
+		active = false;
+		Main::iterating--;
+		if (Input::get_singleton() != nullptr) {
+			Input::get_singleton()->set_events_held(false);
+		}
+		if (RenderingServer::get_singleton() != nullptr) {
+			RenderingServer::get_singleton()->boot_screen_end();
+		}
+		background.unref();
+		shade.unref();
+		logo_source.unref();
+		spinner_source.unref();
+		logo_scaled.unref();
+		spinner_scaled.unref();
+	}
+};
+
+void Main::boot_screen_timer_tick() {
+	BootScreen::timer_tick();
+}
+
 Error Main::setup2(bool p_show_boot_logo) {
 	GodotProfileZone("setup2");
 	OS::get_singleton()->benchmark_begin_measure("Startup", "Main::Setup2");
@@ -3512,6 +3835,11 @@ Error Main::setup2(bool p_show_boot_logo) {
 
 		rendering_server = memnew(RenderingServerDefault(OS::get_singleton()->is_separate_thread_rendering_enabled()));
 
+		BootScreen::define_settings();
+		if (p_show_boot_logo && !editor && !project_manager && DisplayServer::get_singleton()->get_name() != "headless") {
+			BootScreen::begin();
+		}
+
 		rendering_server->init();
 		//rendering_server->call_set_use_vsync(OS::get_singleton()->_use_vsync);
 		rendering_server->set_render_loop_enabled(!disable_render_loop);
@@ -3592,7 +3920,13 @@ Error Main::setup2(bool p_show_boot_logo) {
 		RenderingServer::get_singleton()->set_default_clear_color(clear);
 
 		if (p_show_boot_logo) {
-			setup_boot_logo();
+			if (BootScreen::is_active() && RenderingServer::get_singleton()->boot_screen_is_available()) {
+				BootScreen::draw_now();
+				RenderingServer::get_singleton()->set_default_clear_color(GLOBAL_GET("rendering/environment/defaults/default_clear_color"));
+			} else {
+				BootScreen::finish();
+				setup_boot_logo();
+			}
 		}
 
 		MAIN_PRINT("Main: Clear Color");
@@ -5029,6 +5363,8 @@ bool Main::iteration() {
 	NavigationServer3D::get_singleton()->process(process_step * time_scale);
 #endif // NAVIGATION_3D_DISABLED
 
+	BootScreen::finish();
+
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
 	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
 
@@ -5175,6 +5511,7 @@ void Main::force_redraw() {
  */
 void Main::cleanup(bool p_force) {
 	GodotProfileZone("cleanup");
+	BootScreen::finish();
 	OS::get_singleton()->benchmark_begin_measure("Shutdown", "Main::Cleanup");
 	if (!p_force) {
 		ERR_FAIL_COND(!_start_success);

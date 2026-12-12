@@ -96,6 +96,19 @@ protected:
 		RID sampler;
 	} blit;
 
+	bool blit_initialized = false;
+	void _initialize_blit();
+
+	struct BootScreenTexture {
+		ObjectID image_id;
+		Size2i size;
+		RID texture;
+		RID uniform_set;
+	};
+
+	LocalVector<BootScreenTexture> boot_screen_textures;
+	RID boot_screen_sampler;
+
 	HashMap<RID, RID> render_target_descriptors;
 
 	double time = 0.0;
@@ -120,6 +133,10 @@ public:
 	RendererSceneRender *get_scene() { return scene; }
 
 	void set_boot_image_with_stretch(const Ref<Image> &p_image, const Color &p_color, RenderingServer::SplashStretchMode p_stretch_mode, bool p_use_filter);
+
+	bool boot_screen_is_available() const override { return blit_initialized; }
+	void boot_screen_draw(const Vector<RenderingServer::BootScreenLayer> &p_layers, const Color &p_clear_color) override;
+	void boot_screen_end() override;
 
 	void initialize();
 	void begin_frame(double frame_step);

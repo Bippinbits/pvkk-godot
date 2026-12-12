@@ -1263,7 +1263,7 @@ void Input::parse_input_event(RequiredParam<InputEvent> rp_event) {
 		if (buffered_events.is_empty() || !buffered_events.back()->get()->accumulate(p_event)) {
 			buffered_events.push_back(p_event);
 		}
-	} else if (agile_input_event_flushing) {
+	} else if (agile_input_event_flushing || events_held) {
 		buffered_events.push_back(p_event);
 	} else {
 		_parse_input_event_impl(p_event, false);
@@ -1281,6 +1281,10 @@ void Input::flush_frame_parsed_events() {
 void Input::flush_buffered_events() {
 	_THREAD_SAFE_METHOD_
 
+	if (events_held) {
+		return;
+	}
+
 	while (buffered_events.front()) {
 		// The final delivery of the input event involves releasing the lock.
 		// While the lock is released, another thread may lock it and add new events to the back.
@@ -1292,6 +1296,12 @@ void Input::flush_buffered_events() {
 
 		_parse_input_event_impl(e, false);
 	}
+}
+
+void Input::set_events_held(bool p_held) {
+	_THREAD_SAFE_METHOD_
+
+	events_held = p_held;
 }
 
 bool Input::is_agile_input_event_flushing() {

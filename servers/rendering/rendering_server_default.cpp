@@ -636,6 +636,49 @@ void RenderingServerDefault::pre_draw(bool p_will_draw) {
 	}
 }
 
+bool RenderingServerDefault::boot_screen_is_available() const {
+	RendererCompositor *compositor = RendererCompositor::get_singleton();
+	return compositor != nullptr && compositor->boot_screen_is_available();
+}
+
+void RenderingServerDefault::_boot_screen_draw(const Vector<BootScreenLayer> &p_layers, const Color &p_clear_color, bool p_queued) {
+	RendererCompositor *compositor = RendererCompositor::get_singleton();
+	if (compositor != nullptr) {
+		compositor->boot_screen_draw(p_layers, p_clear_color);
+	}
+	if (p_queued) {
+		boot_screen_pending_frames.decrement();
+	}
+}
+
+void RenderingServerDefault::boot_screen_draw(const Vector<BootScreenLayer> &p_layers, const Color &p_clear_color) {
+	if (Thread::get_caller_id() == server_thread) {
+		_boot_screen_draw(p_layers, p_clear_color, false);
+	} else {
+		boot_screen_pending_frames.increment();
+		command_queue.push(this, &RenderingServerDefault::_boot_screen_draw, p_layers, p_clear_color, true);
+	}
+}
+
+void RenderingServerDefault::_boot_screen_end() {
+	RendererCompositor *compositor = RendererCompositor::get_singleton();
+	if (compositor != nullptr) {
+		compositor->boot_screen_end();
+	}
+}
+
+void RenderingServerDefault::boot_screen_end() {
+	if (Thread::get_caller_id() == server_thread) {
+		_boot_screen_end();
+	} else {
+		command_queue.push(this, &RenderingServerDefault::_boot_screen_end);
+	}
+}
+
+uint32_t RenderingServerDefault::boot_screen_get_pending_frames() const {
+	return boot_screen_pending_frames.get();
+}
+
 void RenderingServerDefault::_call_on_render_thread(const Callable &p_callable) {
 	p_callable.call();
 }

@@ -30,6 +30,7 @@
 
 #include "resource_loader.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/core_bind.h"
 #include "core/io/dir_access.h"
@@ -270,6 +271,7 @@ ResourceLoader::LoadToken::~LoadToken() {
 }
 
 Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_original_path, const String &p_type_hint, ResourceFormatLoader::CacheMode p_cache_mode, Error *r_error, bool p_use_sub_threads, float *r_progress) {
+	Engine::boot_tick();
 	const String &original_path = p_original_path.is_empty() ? p_path : p_original_path;
 	load_nesting++;
 
@@ -297,6 +299,8 @@ Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_origin
 
 	res_ref_overrides.erase(load_nesting);
 	load_nesting--;
+
+	Engine::boot_tick();
 
 	if (res.is_valid()) {
 		return res;

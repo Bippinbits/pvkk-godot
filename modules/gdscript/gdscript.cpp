@@ -748,6 +748,7 @@ Error GDScript::reload(bool p_keep_state) {
 	if (reloading) {
 		return OK;
 	}
+	Engine::boot_tick();
 	reloading = true;
 
 	bool has_instances;

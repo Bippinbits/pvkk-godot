@@ -34,6 +34,8 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/list.h"
 
+#include <atomic>
+
 class Object;
 class Dictionary;
 
@@ -110,6 +112,21 @@ protected:
 	void _update_time_scale();
 
 public:
+	typedef void (*BootTickFunc)();
+
+private:
+	static inline std::atomic<BootTickFunc> boot_tick_func{ nullptr };
+
+public:
+	static void set_boot_tick_func(BootTickFunc p_func) { boot_tick_func.store(p_func, std::memory_order_release); }
+	_FORCE_INLINE_ static bool is_boot_ticking() { return boot_tick_func.load(std::memory_order_relaxed) != nullptr; }
+	_FORCE_INLINE_ static void boot_tick() {
+		BootTickFunc func = boot_tick_func.load(std::memory_order_relaxed);
+		if (unlikely(func != nullptr)) {
+			func();
+		}
+	}
+
 	static Engine *get_singleton();
 
 	virtual void set_physics_ticks_per_second(int p_ips);

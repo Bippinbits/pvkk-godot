@@ -34,6 +34,7 @@
 #include "core/os/thread.h"
 #include "core/templates/command_queue_mt.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/safe_refcount.h"
 #include "renderer_canvas_cull.h"
 #include "renderer_viewport.h"
 #include "rendering_server_globals.h"
@@ -102,6 +103,10 @@ class RenderingServerDefault : public RenderingServer {
 	void _set_physics_interpolation_enabled(bool p_enabled);
 
 	void _call_on_render_thread(const Callable &p_callable);
+
+	SafeNumeric<uint32_t> boot_screen_pending_frames;
+	void _boot_screen_draw(const Vector<BootScreenLayer> &p_layers, const Color &p_clear_color, bool p_queued);
+	void _boot_screen_end();
 
 	Dictionary _get_vram_report();
 
@@ -1200,6 +1205,11 @@ public:
 	virtual bool is_rendering_threaded() const override {
 		return create_thread;
 	}
+
+	virtual bool boot_screen_is_available() const override;
+	virtual void boot_screen_draw(const Vector<BootScreenLayer> &p_layers, const Color &p_clear_color) override;
+	virtual void boot_screen_end() override;
+	virtual uint32_t boot_screen_get_pending_frames() const override;
 
 	virtual void call_on_render_thread(const Callable &p_callable) override {
 		if (Thread::get_caller_id() == server_thread) {

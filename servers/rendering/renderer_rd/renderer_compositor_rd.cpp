@@ -122,6 +122,12 @@ void RendererCompositorRD::end_frame(bool p_present) {
 }
 
 void RendererCompositorRD::initialize() {
+	if (!blit_initialized) {
+		_initialize_blit();
+	}
+}
+
+void RendererCompositorRD::_initialize_blit() {
 	{
 		// Initialize blit
 		Vector<String> blit_modes;
@@ -159,11 +165,13 @@ void RendererCompositorRD::initialize() {
 
 		blit.sampler = RD::get_singleton()->sampler_create(RD::SamplerState());
 	}
+	blit_initialized = true;
 }
 
 uint64_t RendererCompositorRD::frame = 1;
 
 void RendererCompositorRD::finalize() {
+	boot_screen_end();
 	memdelete(scene);
 	memdelete(canvas);
 	memdelete(fog);
@@ -260,6 +268,139 @@ void RendererCompositorRD::set_boot_image_with_stretch(const Ref<Image> &p_image
 	RD::get_singleton()->free_rid(sampler);
 }
 
+void RendererCompositorRD::boot_screen_draw(const Vector<RenderingServer::BootScreenLayer> &p_layers, const Color &p_clear_color) {
+	if (!blit_initialized) {
+		return;
+	}
+
+	RD *rd = RD::get_singleton();
+	if (rd->is_list_active()) {
+		return;
+	}
+
+	Error err = rd->screen_prepare_for_drawing(DisplayServer::MAIN_WINDOW_ID);
+	if (err != OK) {
+		return;
+	}
+
+	if (boot_screen_sampler.is_null()) {
+		RD::SamplerState sampler_state;
+		sampler_state.min_filter = RD::SAMPLER_FILTER_LINEAR;
+		sampler_state.mag_filter = RD::SAMPLER_FILTER_LINEAR;
+		sampler_state.repeat_u = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+		sampler_state.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+		sampler_state.max_lod = 0;
+		boot_screen_sampler = rd->sampler_create(sampler_state);
+	}
+
+	if (boot_screen_textures.size() < uint32_t(p_layers.size())) {
+		boot_screen_textures.resize(p_layers.size());
+	}
+
+	for (int i = 0; i < p_layers.size(); i++) {
+		const Ref<Image> &image = p_layers[i].image;
+		if (image.is_null() || image->is_empty() || image->get_format() != Image::FORMAT_RGBA8 || image->has_mipmaps()) {
+			continue;
+		}
+
+		BootScreenTexture &slot = boot_screen_textures[i];
+		if (slot.texture.is_valid() && slot.image_id == image->get_instance_id()) {
+			continue;
+		}
+
+		if (slot.texture.is_valid() && slot.size == image->get_size()) {
+			rd->texture_update(slot.texture, 0, image->get_data());
+		} else {
+			if (slot.uniform_set.is_valid() && rd->uniform_set_is_valid(slot.uniform_set)) {
+				rd->free_rid(slot.uniform_set);
+			}
+			if (slot.texture.is_valid()) {
+				rd->free_rid(slot.texture);
+			}
+			slot.uniform_set = RID();
+
+			RD::TextureFormat format;
+			format.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+			format.width = image->get_width();
+			format.height = image->get_height();
+			format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+
+			Vector<Vector<uint8_t>> data;
+			data.push_back(image->get_data());
+			slot.texture = rd->texture_create(format, RD::TextureView(), data);
+			slot.size = image->get_size();
+			if (slot.texture.is_null()) {
+				slot.image_id = ObjectID();
+				continue;
+			}
+
+			Vector<RD::Uniform> uniforms;
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+			u.binding = 0;
+			u.append_id(boot_screen_sampler);
+			u.append_id(slot.texture);
+			uniforms.push_back(u);
+			slot.uniform_set = rd->uniform_set_create(uniforms, blit.shader.version_get_shader(blit.shader_version, BLIT_MODE_NORMAL), 0);
+		}
+		slot.image_id = image->get_instance_id();
+	}
+
+	RD::DrawListID draw_list = rd->draw_list_begin_for_screen(DisplayServer::MAIN_WINDOW_ID, p_clear_color);
+
+	const int screen_rotation_degrees = -rd->screen_get_pre_rotation_degrees(DisplayServer::MAIN_WINDOW_ID);
+	const float screen_rotation = Math::deg_to_rad((float)screen_rotation_degrees);
+
+	for (int i = 0; i < p_layers.size(); i++) {
+		const RenderingServer::BootScreenLayer &layer = p_layers[i];
+		const BootScreenTexture &slot = boot_screen_textures[i];
+		if (layer.image.is_null() || slot.uniform_set.is_null() || slot.image_id != layer.image->get_instance_id()) {
+			continue;
+		}
+
+		rd->draw_list_bind_render_pipeline(draw_list, blit.pipelines[BLIT_MODE_NORMAL_ALPHA]);
+		rd->draw_list_bind_index_array(draw_list, blit.array);
+		rd->draw_list_bind_uniform_set(draw_list, slot.uniform_set, 0);
+
+		BlitPushConstant push_constant = {};
+		push_constant.rotation_cos = Math::cos(screen_rotation);
+		push_constant.rotation_sin = Math::sin(screen_rotation);
+		push_constant.src_rect[0] = 0.0;
+		push_constant.src_rect[1] = 0.0;
+		push_constant.src_rect[2] = 1.0;
+		push_constant.src_rect[3] = 1.0;
+		push_constant.dst_rect[0] = layer.rect.position.x;
+		push_constant.dst_rect[1] = layer.rect.position.y;
+		push_constant.dst_rect[2] = layer.rect.size.width;
+		push_constant.dst_rect[3] = layer.rect.size.height;
+		push_constant.upscale = 1.0;
+		push_constant.aspect_ratio = 1.0;
+
+		rd->draw_list_set_push_constant(draw_list, &push_constant, sizeof(BlitPushConstant));
+		rd->draw_list_draw(draw_list, true);
+	}
+
+	rd->draw_list_end();
+	rd->swap_buffers(true);
+}
+
+void RendererCompositorRD::boot_screen_end() {
+	RD *rd = RD::get_singleton();
+	for (BootScreenTexture &slot : boot_screen_textures) {
+		if (slot.uniform_set.is_valid() && rd->uniform_set_is_valid(slot.uniform_set)) {
+			rd->free_rid(slot.uniform_set);
+		}
+		if (slot.texture.is_valid()) {
+			rd->free_rid(slot.texture);
+		}
+	}
+	boot_screen_textures.clear();
+	if (boot_screen_sampler.is_valid()) {
+		rd->free_rid(boot_screen_sampler);
+		boot_screen_sampler = RID();
+	}
+}
+
 RendererCompositorRD *RendererCompositorRD::singleton = nullptr;
 
 RendererCompositorRD::RendererCompositorRD() {
@@ -309,6 +450,8 @@ RendererCompositorRD::RendererCompositorRD() {
 
 	ERR_FAIL_COND_MSG(singleton != nullptr, "A RendererCompositorRD singleton already exists.");
 	singleton = this;
+
+	_initialize_blit();
 
 	utilities = memnew(RendererRD::Utilities);
 	texture_storage = memnew(RendererRD::TextureStorage);

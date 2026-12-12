@@ -58,6 +58,8 @@ class Main {
 	static bool force_redraw_requested;
 	static int iterating;
 
+	friend class BootScreen;
+
 public:
 	static bool is_cmdline_tool();
 #ifdef TOOLS_ENABLED
@@ -84,6 +86,7 @@ public:
 	static void force_redraw();
 
 	static bool is_iterating();
+	static void boot_screen_timer_tick();
 
 	static void cleanup(bool p_force = false);
 };

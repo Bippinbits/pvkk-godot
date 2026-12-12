@@ -30,9 +30,11 @@
 
 #include "shader_rd.h"
 
+#include "core/config/engine.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/os.h"
 #include "core/version.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/shader_include_db.h"
@@ -559,6 +561,12 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 		return;
 	}
 	WorkerThreadPool::GroupID group_task = p_version->group_compilation_tasks[p_group];
+	if (Engine::is_boot_ticking() && Thread::is_main_thread()) {
+		while (!WorkerThreadPool::get_singleton()->is_group_task_completed(group_task)) {
+			Engine::boot_tick();
+			OS::get_singleton()->delay_usec(250);
+		}
+	}
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 	p_version->group_compilation_tasks.write[p_group] = 0;
 

@@ -1852,6 +1852,16 @@ public:
 
 	virtual void set_boot_image_with_stretch(const Ref<Image> &p_image, const Color &p_color, SplashStretchMode p_stretch_mode, bool p_use_filter = true) = 0;
 	static Rect2 get_splash_stretched_screen_rect(const Size2 &p_image_size, const Size2 &p_window_size, SplashStretchMode p_stretch_mode); // Helper for splash screen
+
+	struct BootScreenLayer {
+		Ref<Image> image;
+		Rect2 rect;
+	};
+
+	virtual bool boot_screen_is_available() const { return false; }
+	virtual void boot_screen_draw(const Vector<BootScreenLayer> &p_layers, const Color &p_clear_color) {}
+	virtual void boot_screen_end() {}
+	virtual uint32_t boot_screen_get_pending_frames() const { return 0; }
 #ifndef DISABLE_DEPRECATED
 	void set_boot_image(const Ref<Image> &p_image, const Color &p_color, bool p_scale, bool p_use_filter = true); // Superseded, but left to preserve compat.
 #endif

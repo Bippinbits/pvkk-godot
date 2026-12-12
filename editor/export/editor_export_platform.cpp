@@ -1080,6 +1080,20 @@ Vector<String> EditorExportPlatform::get_forced_export_files(const Ref<EditorExp
 	if (!splash.is_empty() && FileAccess::exists(splash) && icon != splash) {
 		files.push_back(splash);
 	}
+	if (bool(get_project_setting(p_preset, "application/boot_splash/animated/enabled"))) {
+		const char *animated_splash_settings[] = {
+			"application/boot_splash/animated/background",
+			"application/boot_splash/animated/shade",
+			"application/boot_splash/animated/logo",
+			"application/boot_splash/animated/spinner",
+		};
+		for (const char *setting : animated_splash_settings) {
+			const String path = ResourceUID::ensure_path(get_project_setting(p_preset, setting));
+			if (!path.is_empty() && FileAccess::exists(path) && !files.has(path)) {
+				files.push_back(path);
+			}
+		}
+	}
 	String resource_cache_file = ResourceUID::get_cache_file();
 	if (FileAccess::exists(resource_cache_file)) {
 		files.push_back(resource_cache_file);

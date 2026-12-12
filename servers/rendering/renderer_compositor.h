@@ -90,6 +90,10 @@ public:
 	virtual void set_boot_image_with_stretch(const Ref<Image> &p_image, const Color &p_color, RenderingServer::SplashStretchMode p_stretch_mode, bool p_use_filter = true) = 0;
 	virtual void set_boot_image(const Ref<Image> &p_image, const Color &p_color, bool p_scale, bool p_use_filter = true);
 
+	virtual bool boot_screen_is_available() const { return false; }
+	virtual void boot_screen_draw(const Vector<RenderingServer::BootScreenLayer> &p_layers, const Color &p_clear_color) {}
+	virtual void boot_screen_end() {}
+
 	virtual void initialize() = 0;
 	virtual void begin_frame(double frame_step) = 0;
 

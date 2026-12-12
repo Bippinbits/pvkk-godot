@@ -32,6 +32,7 @@
 #include "gdscript_function.h"
 #include "gdscript_lambda_callable.h"
 
+#include "core/config/engine.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 
@@ -548,6 +549,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	if (!_code_ptr) {
 		return _get_default_variant_for_data_type(return_type);
 	}
+
+	Engine::boot_tick();
 
 	r_err.error = Callable::CallError::CALL_OK;
 
@@ -2800,6 +2803,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GD_ERR_BREAK(to < 0 || to > _code_size);
 				ip = to;
+				Engine::boot_tick();
 			}
 			DISPATCH_OPCODE;
 
